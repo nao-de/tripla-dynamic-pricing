@@ -18,6 +18,30 @@ class RateApiClientTest < ActiveSupport::TestCase
     end
   end
 
+  test "a numeric rate is returned as text" do
+    body = { "rates" => [{ "period" => "Summer", "hotel" => "FloatingPointResort",
+                           "room" => "SingletonRoom", "rate" => 55200 }] }.to_json
+    RateApiClient.stub(:post, http_response(code: 200, body: body)) do
+      assert_equal "55200", RateApiClient.fetch_rates(ATTRIBUTES).first["rate"]
+    end
+  end
+
+  test "a text rate stays text" do
+    body = { "rates" => [{ "period" => "Summer", "hotel" => "FloatingPointResort",
+                           "room" => "SingletonRoom", "rate" => "55600" }] }.to_json
+    RateApiClient.stub(:post, http_response(code: 200, body: body)) do
+      assert_equal "55600", RateApiClient.fetch_rates(ATTRIBUTES).first["rate"]
+    end
+  end
+
+  test "a rates entry with no rate value raises MalformedResponseError" do
+    body = { "rates" => [{ "period" => "Summer", "hotel" => "FloatingPointResort",
+                           "room" => "SingletonRoom" }] }.to_json
+    RateApiClient.stub(:post, http_response(code: 200, body: body)) do
+      assert_raises(RateApiClient::MalformedResponseError) { RateApiClient.fetch_rates(ATTRIBUTES) }
+    end
+  end
+
   test "an HTTP 200 whose body reports an error raises IntermittentError (retryable)" do
     body = { "status" => "error", "message" => "Failed to process rates due to an intermittent issue." }.to_json
     RateApiClient.stub(:post, http_response(code: 200, body: body)) do

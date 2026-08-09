@@ -94,9 +94,21 @@ class RateApiClient
       unless rates.is_a?(Array)
         raise MalformedResponseError, "rate API response has no rates list"
       end
-      rates
+      normalize(rates)
     rescue JSON::ParserError
       raise MalformedResponseError, "rate API response is not valid JSON"
+    end
+
+    # The API returns the rate value inconsistently — sometimes a number
+    # (55200), sometimes text ("55600"). Callers always get text. A missing
+    # rate value is refused rather than silently becoming an empty string.
+    def normalize(rates)
+      rates.map do |entry|
+        unless entry.is_a?(Hash) && !entry["rate"].nil?
+          raise MalformedResponseError, "a rates entry has no rate value: #{entry.inspect}"
+        end
+        entry.merge("rate" => entry["rate"].to_s)
+      end
     end
   end
 end
