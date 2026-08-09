@@ -154,7 +154,11 @@ request, spent allowance), which are not retried.
 - **Tier 1, inside one refresh:** up to 3 tries, 200ms then 400ms apart, each
   with a **2-second limit** (healthy calls answer in under 30ms — a 60× margin;
   anything slower is one of the 120-second stalls, which no user should wait on).
-  Hard ceiling per refresh: 3 × 2s + 0.6s = **6.6 seconds**. No random extra
+  Ceiling per refresh in the observed stall mode: 3 × 2s + 0.6s = **6.6
+  seconds**. (Connecting has its own separate 2s limit; a hung *connection*
+  could add up to 2s more per try, but these containers talk over one machine's
+  local network, where connects are instant — the observed stalls are all
+  stalled *responses*.) No random extra
   waits ("jitter") — jitter spreads out many competing retriers, and the lock in
   decision 7 guarantees there is only ever one.
 - **Tier 2, between refreshes:** when a whole refresh fails, a waiting period
