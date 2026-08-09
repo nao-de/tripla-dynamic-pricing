@@ -28,4 +28,10 @@ RUN bundle install --gemfile=/rails/Gemfile
 
 # Start the server by default, this can be overwritten at runtime
 EXPOSE 3000
-CMD ["sh", "-c", "./bin/rails db:prepare && ./bin/rails server -b 0.0.0.0"]
+# Rails writes tmp/pids/server.pid on boot as an "a server is running" marker
+# and deletes it on clean shutdown. If the container is killed abruptly, the
+# file survives (the project folder is volume-mounted from the host), and the
+# next boot refuses to start: "A server is already running. Exiting." Deleting
+# it at startup is always safe: this container runs exactly one server, so any
+# pid file present at boot is a stale leftover, never a live server.
+CMD ["sh", "-c", "rm -f tmp/pids/server.pid && ./bin/rails db:prepare && ./bin/rails server -b 0.0.0.0"]
