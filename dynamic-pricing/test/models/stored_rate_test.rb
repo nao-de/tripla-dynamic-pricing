@@ -37,4 +37,36 @@ class StoredRateTest < ActiveSupport::TestCase
     incomplete = StoredRate.new(valid_attributes.except(:fetched_at))
     assert_not incomplete.valid?
   end
+
+  # -- The 5-minute freshness boundary, tested at 299 / 300 / 301 seconds --
+
+  test "a just-fetched rate is fresh" do
+    freeze_time do
+      assert StoredRate.new(valid_attributes).fresh?
+    end
+  end
+
+  test "a rate is still fresh one second before the 5-minute mark" do
+    freeze_time do
+      rate = StoredRate.new(valid_attributes)
+      travel 299.seconds
+      assert rate.fresh?
+    end
+  end
+
+  test "a rate is stale at exactly 5 minutes" do
+    freeze_time do
+      rate = StoredRate.new(valid_attributes)
+      travel 300.seconds
+      assert_not rate.fresh?
+    end
+  end
+
+  test "a rate is stale after the 5-minute mark" do
+    freeze_time do
+      rate = StoredRate.new(valid_attributes)
+      travel 301.seconds
+      assert_not rate.fresh?
+    end
+  end
 end

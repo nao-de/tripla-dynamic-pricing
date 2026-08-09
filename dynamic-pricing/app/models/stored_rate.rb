@@ -11,4 +11,14 @@ class StoredRate < ApplicationRecord
   def self.find_rate(period:, hotel:, room:)
     find_by(period: period, hotel: hotel, room: room)
   end
+
+  # The brief: a fetched rate is valid for 5 minutes. fetched_at is when the
+  # fetch was sent, so this age can only ever overestimate the rate's real
+  # age — the safe side of the rule. A rate is stale the moment its age
+  # REACHES 300 seconds: at 299s it may be served, at exactly 300s it may not.
+  VALID_FOR = 5.minutes
+
+  def fresh?
+    (Time.current - fetched_at) < VALID_FOR
+  end
 end
