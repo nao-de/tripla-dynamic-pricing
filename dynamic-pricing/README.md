@@ -1,82 +1,295 @@
-<div align="center">
-   <img src="/img/logo.svg?raw=true" width=600 style="background-color:white;">
-</div>
+# Dynamic Pricing Proxy
 
-# Backend Engineering Take-Home Assignment: Dynamic Pricing Proxy
+My solution to [Tripla's backend take-home assignment](https://github.com/umami-dev/interview/tree/main/dynamic-pricing):
+a Ruby on Rails service that provides hotel room rates to users while respecting
+the tight constraints of the expensive pricing model behind it.
 
-Welcome to the Tripla backend engineering take-home assignment\! 🧑‍💻 This exercise is designed to simulate a real-world problem you might encounter as part of our team.
+This README was written **before the implementation** (it is the first commit) and
+serves as the design document the rest of the commit history builds against. Every
+design choice below carries its reasoning and its cost; the assumptions are listed
+exactly as they were decided.
 
-⚠️ **Before you begin**, please review the main [FAQ](/README.md#frequently-asked-questions). It contains important information, **including our specific guidelines on how to submit your solution.**
+## TL;DR
 
-## The Challenge
+The assignment gives us an impossible-looking mismatch: users will ask for hotel
+prices 10,000+ times a day, but the pricing service behind us only allows 1,000
+calls a day — and any price we hand out must be under 5 minutes old.
 
-At Tripla, we use a dynamic pricing model for hotel rooms. Instead of static, unchanging rates, our model uses a real-time algorithm to adjust prices based on market demand and other data signals. This helps us maximize both revenue and occupancy.
+Two observations dissolve the mismatch. First, there are only 36 possible price
+questions (4 seasons × 3 hotels × 3 rooms). Second, the pricing service answers
+all 36 in a single call. So: keep all 36 prices saved in our database with
+timestamps, serve every user from that saved copy, and only when it goes stale
+does exactly one request — enforced by a lock — make one call to re-fetch all 36.
+That's at most one call per 5-minute window: ~288 a day, well under 1,000, no
+matter what users do.
 
-Our Data and AI team built a powerful model to handle this, but its inference process is computationally expensive to run. To make this product more cost-effective, we analyzed the model's output and found that a calculated room rate remains effective for up to 5 minutes.
+The rest is defense against a deliberately unreliable service: it hangs, lies
+("success" with an error inside), and randomly fails — so every call gets a
+2-second limit, three quick tries, and a doubling wait between failed rounds
+(capped at 5 minutes) so even a day-long outage can't burn the quota. When we
+truly can't get a fresh price, users get an honest, specific error — never a
+stale number, never a hang.
 
-This insight presents a great optimization opportunity, and that's where you come in.
+## How to build, run, and test
 
-## Your Mission
-
-Your mission is to build an efficient service that acts as an intermediary to our dynamic pricing model. This service will be responsible for providing rates to our users while respecting the operational constraints of the expensive model behind it.
-
-You will start with a Ruby on Rails application that is already integrated with our dynamic pricing model. However, the current implementation fetches a new rate for every single request. Your mission is to ensure this service handles the pricing models' constraints.
-
-## Core Requirements
-
-1. Review the pricing model's API and its constraints. The model's docker image and documentation are hosted on dockerhub:  [tripladev/rate-api](https://hub.docker.com/r/tripladev/rate-api).
-
-2. Ensure rate validity. A rate fetched from the pricing model is considered valid for 5 minutes. Your service must ensure that any rate it provides for a given set of parameters (`period`, `hotel`, `room`) is no older than this 5-minute window.
-
-3. Honor throughput requirements. Your solution must be able to handle at least 10,000 requests per day from our users while using a single API token.
-
-## How We'll Evaluate Your Work
-
-This isn't just about getting the right answer. We're excited to see how you approach the problem. Treat this as you would a production-ready feature.
-
-  * We'll be looking for clean, well-structured, and testable code. Feel free to add dependencies or refactor the existing scaffold as you see fit.
-  * How do you decide on your approach to meeting the performance and cost requirements? Documenting your thought process is a great way to share this.
-  * A reliable service anticipates failure. How does your service behave if the pricing model is slow, or returns an error? Providing descriptive error messages to the end-user is a key part of a robust API.
-  * We want to see how you work around constraints and navigate an existing codebase to deliver a solution.
-
-
-## Minimum Deliverables
-
-1.  A link to your Git repository containing the complete solution.
-2.  Clear instructions in the `README.md` on how to build, test, and run your service.
-
-We highly value seeing your thought process. A great submission will also include documentation (e.g., in the `README.md`) discussing the design choices you made. Consider outlining different approaches you considered, their potential tradeoffs, and a clear rationale for why you chose your final solution.
-
-## Development Environment Setup
-
-The project scaffold is a minimal Ruby on Rails application with a `/api/v1/pricing` endpoint. While you're free to configure your environment as you wish, this repository is pre-configured for a Docker-based workflow that supports live reloading for your convenience.
-
-The provided `Dockerfile` builds a container with all necessary dependencies. Your local code is mounted directly into the container, so any changes you make on your machine will be reflected immediately. Your application will need to communicate with the external pricing model, which also runs in its own Docker container.
-
-### Quick Start Guide
-
-Here is a list of common commands for building, running, and interacting with the Dockerized environment.
+Everything runs in Docker; you don't need Ruby installed. The pricing model
+(`rate-api`) runs as its own container alongside the app.
 
 ```bash
-
-# --- 1. Build & Run The Main Application ---
-# Build and run the Docker compose
+# Build and start both containers (the app on :3000, the pricing model on :8080)
 docker compose up -d --build
 
-# --- 2. Test The Endpoint ---
-# Send a sample request to your running service
+# Ask for a price
 curl 'http://localhost:3000/api/v1/pricing?period=Summer&hotel=FloatingPointResort&room=SingletonRoom'
 
-# --- 3. Run Tests ---
 # Run the full test suite
 docker compose exec interview-dev ./bin/rails test
 
-# Run a specific test file
+# Run one test file
 docker compose exec interview-dev ./bin/rails test test/controllers/pricing_controller_test.rb
-
-# Run a specific test by name
-docker compose exec interview-dev ./bin/rails test test/controllers/pricing_controller_test.rb -n test_should_get_pricing_with_all_parameters
 ```
 
+Valid parameter values — `period`: Summer, Autumn, Winter, Spring · `hotel`:
+FloatingPointResort, GitawayHotel, RecursionRetreat · `room`: SingletonRoom,
+BooleanTwin, RestfulKing.
 
-Good luck, and we look forward to seeing what you build\!
+Note: the pricing model allows **1,000 requests per day** and resets that counter
+when its container restarts (`docker compose restart rate-api`) — useful during
+development.
+
+## The problem
+
+The scaffold this started from contacts the pricing model **every single time** a
+user asks for a price. That cannot work: users will ask at least 10,000 times a
+day, and our single access token is allowed only 1,000 calls a day. The saving
+grace, from the brief: a fetched price stays **valid for 5 minutes**. So the real
+job is to reuse each fetched price for its full 5-minute lifetime — while staying
+honest when the pricing model (which is deliberately flaky) hangs, fails, or lies
+about succeeding.
+
+(One word used throughout: "upstream" means the pricing model — the service
+sitting behind ours.)
+
+## What we learned about the pricing API before designing
+
+All verified against the live container, not just read from its documentation:
+
+- One endpoint: `POST /pricing`, authenticated by a fixed token header.
+- **1,000 requests per day per token**, hard stop. Over the limit it returns
+  HTTP 429 "Rate limit exceeded (1000/day)". Failed calls count too.
+- It accepts a **list** of combinations in one request — all 36 at once works and
+  counts as a single request against the allowance.
+- Only 36 combinations exist: 4 seasons × 3 hotels × 3 room types.
+- It **misbehaves on purpose** (measured over ~1,100 test calls; overall roughly
+  1 call in 4 fails one way or another):
+  - ~1 in 14 calls stalls — one observed hanging a full 120 seconds. The original
+    scaffold sets no time limit, so it would hang right along with it.
+  - ~1 in 10 calls returns HTTP 200 ("success") with an error *inside the body*
+    (`"status": "error"`). The scaffold checked only the HTTP status, so it
+    treated these as success and then crashed reading prices that aren't there.
+  - ~1 in 14 calls fails outright with HTTP 500.
+  - The price field's type is inconsistent: sometimes the number `55200`,
+    sometimes the text `"55600"`.
+  - Healthy calls answer in under 30 milliseconds.
+
+## The design
+
+Seven decisions shape this service. Each lists the real alternative considered
+and the cost accepted — the choices are deliberate, not defaults.
+
+### 1. A refresh fetches all 36 rates in one call, not just the one requested
+
+A day contains 288 five-minute stretches. If each of the 36 combinations went
+stale and was fetched separately in every stretch, that could cost 36 × 288 =
+10,368 calls a day — ten times the allowance. Fetching all 36 together costs the
+same single unit of allowance and means at most one refresh per stretch: 288 a
+day before retries. This is the decision everything else stands on.
+**Cost:** each refresh does work for combinations nobody may ask about (36 rows —
+negligible).
+
+### 2. Refresh happens on demand, not on a schedule
+
+The first user to find the saved prices stale triggers the refresh; everyone else
+keeps reading the saved copy. A background job refreshing every 5 minutes would
+spare that one user the wait, but needs job infrastructure the scaffold doesn't
+have, and calls upstream even with zero traffic. A third option — refreshing
+*ahead* of expiry at minute 4 — was rejected because ~360 refreshes × 3 tries =
+1,080 exceeds the 1,000-call allowance. Genuinely a close call; the scheduled
+variant is the natural next step at scale.
+**Cost:** requests arriving during a refresh wait for it — milliseconds normally,
+up to ~6.6 seconds while a refresh is failing at its worst (the arithmetic is in
+decision 6).
+
+### 3. Saved prices live in the existing SQLite database, not memory or Redis
+
+Program memory is wiped by every restart (each restart would then burn avoidable
+upstream calls) and goes silently wrong the moment a second copy of the app runs.
+Redis solves the same problems but is a whole new service for 36 rows — the brief
+warns against over-engineering by name. A plain table (`stored_rates`) survives
+restarts, is shared, and is easy to test. One honest limit: the *prices* stay
+correct across multiple app copies, but the refresh *lock* (decision 7) is
+in-memory and does not — this design assumes one copy of the app, which is what
+the provided setup runs.
+**Cost:** a migration and a disk read per request instead of a memory read.
+
+### 4. Stale prices + unreachable upstream = a clear error, never a stale price
+
+The brief states the 5-minute rule as absolute, and separately asks for
+descriptive error messages — both point the same way.
+**Cost:** during an upstream outage longer than 5 minutes, we serve errors
+instead of prices.
+
+### 5. Every upstream failure gets a named error, mapped to a status and message
+
+One client detects every trick the pricing model plays — including "HTTP 200 but
+actually an error" — and raises a distinctly named error for each. The web layer
+maps each to a status code and a human-readable message: 504 (timed out), 502
+(upstream failed), 503 (daily allowance spent). This also separates failures
+worth retrying from ones that can never succeed on retry (bad token, invalid
+request, spent allowance), which are not retried.
+**Cost:** a handful of small error classes.
+
+### 6. Retries are two-tiered — three quick tries inside a refresh, a doubling wait between failed refreshes
+
+- **Tier 1, inside one refresh:** up to 3 tries, 200ms then 400ms apart, each
+  with a **2-second limit** (healthy calls answer in under 30ms — a 60× margin;
+  anything slower is one of the 120-second stalls, which no user should wait on).
+  Hard ceiling per refresh: 3 × 2s + 0.6s = **6.6 seconds**. No random extra
+  waits ("jitter") — jitter spreads out many competing retriers, and the lock in
+  decision 7 guarantees there is only ever one.
+- **Tier 2, between refreshes:** when a whole refresh fails, a waiting period
+  starts before anyone may try again: 1s, doubling each consecutive failure, up
+  to a **maximum of 300 seconds**, reset by any success. Requests arriving
+  during the wait get an immediate clear error at zero upstream cost.
+
+The 300-second maximum sets how fast an outage can spend calls. Counting cycles:
+the doubling gaps (1s … 256s) fit ~9 failed refreshes in the first ~8½ minutes,
+then one per 300s — ~295 refreshes in a 24-hour outage, × 3 tries = **~885
+calls: even a full-day outage cannot spend the whole allowance.** An ordinary day
+with the measured 1-in-4 per-try failure rate costs ~400 calls. A tighter cap
+(60s) would notice recovery sooner but spends 180 calls/hour — a 5–6 hour outage
+would drain the day.
+
+We deliberately do **not** keep our own call counter: the upstream already
+rejects call 1,001 itself, so a counter would just move the same cliff earlier
+while preventing nothing. One caveat kept in writing rather than hidden: an
+upstream failing in just the wrong rhythm (its occasional successes resetting our
+waits) can push us past 1,000 — then the upstream's own limiter takes over and we
+serve clear "allowance spent" errors until its daily reset. Degraded, but
+graceful and honest.
+
+### 7. While a refresh is running, everyone waits for it and shares its result — including failure
+
+If 100 requests arrive at the same moment on stale prices, exactly **one**
+upstream call goes out; the other 99 wait and react to its outcome. When it
+fails, they all get that failure — they do not take turns retrying. Why:
+
+1. The leader's answer is the freshest possible answer to the exact question
+   every waiter has — it just asked, three times, milliseconds ago.
+2. If waiters retried in turn, the lock would protect nothing: 100 waiters × 3
+   tries = 300 calls, single file.
+3. It would break the tier-2 waiting rule the moment we made it.
+4. A shared fast error beats a queued slow one.
+
+Mechanically: the lock is in the app process's memory (assumes one app copy —
+see decision 3). The waiting-period clock and last error live in a small database
+row so they survive restarts and development-mode code reloading, and so a
+waiting request can show the *specific* error rather than a generic one.
+
+## Assumptions
+
+Where the brief is silent, these were decided deliberately (per the assignment
+FAQ's "make a reasonable assumption, document it, and move forward"):
+
+1. **Stale + unreachable → error, not a stale answer.** The 5-minute rule reads
+   as absolute. If the business prefers availability, a bounded grace period is a
+   small change.
+2. **Prices are always returned as text** (e.g. `"55200"`), hiding the upstream's
+   number/text inconsistency. The existing tests already expected text.
+3. **The 5-minute clock starts when we send the try that succeeds** — so a
+   price's stated age can only ever be an overestimate. A price is stale the
+   moment its age reaches 300 seconds.
+4. **Retry limits are tunable constants** — 3 tries, 2s per call, 300s maximum
+   wait — chosen from measured behavior, not guesses.
+5. **Bursty traffic is fine** — users read from our database, so traffic shape
+   doesn't change how often we call upstream.
+6. **The app runs as one copy** (what the provided Docker setup runs), which is
+   what makes the in-memory lock sound. Scaling to several copies is the point
+   where Redis takes over both the stored prices and the lock.
+
+## Testing plan
+
+Two ground rules: every commit ships the tests for its own behavior, and the
+automated tests never talk to the real pricing model — its failures are random,
+and random failures make tests flaky. All upstream behavior is faked in tests;
+the real model is exercised by hand before submission.
+
+Four layers:
+
+1. **Client tests** — one test per observed failure mode (timeout, HTTP 500,
+   spent allowance, bad token, invalid request, "success"-with-error-body,
+   unreadable response), each proving the right named error; plus the
+   number-vs-text normalization.
+2. **Storage and refresh tests** — freshness at 299/300/301 seconds using time
+   travel; a refresh saves all 36 rates; retries stop at 3; non-retryable errors
+   are not retried; the waiting-period sequence tested as a pure calculation.
+3. **The race test** — many threads hit the service on stale prices at once; a
+   fake client holds the first caller mid-call until all threads have arrived;
+   assert exactly one upstream call. Its proof standard: it must **fail** when
+   the lock is removed.
+4. **End-to-end tests** — fresh copy served with zero upstream calls; stale copy
+   triggers exactly one refresh; each failure type returns its specific status
+   and message; the scaffold's 7 original tests are preserved (adapted, never
+   deleted).
+
+Not automated, on purpose: the real model's random failures (verified by hand
+against the live container before submission) and the real 1,000-call daily limit
+(verified once during planning — spending 1,000 calls per test run would be
+absurd).
+
+## How this design was reviewed
+
+This plan went through eight recorded review rounds before any code was written,
+and the review changed it materially — it was not a first draft accepted as-is:
+
+- A full rewrite for plain language (round 1).
+- Four clarifying questions that added the `fetched_at` response field, the
+  no-retry rule for unrecoverable errors, and the first outage-protection design
+  (round 2).
+- "Defend it, don't do it because it's standard" dropped jitter as cargo-cult and
+  replaced a crude fixed 5-minute cooldown (rounds 3–4). A proposed self-imposed
+  call counter was challenged — "what does stopping at 950 actually prevent?" —
+  and dropped when the honest answer was "nothing the upstream doesn't already
+  do."
+- The two-tier retry structure and the waiters-share-the-leader's-failure rule
+  were pinned down in writing (round 5).
+- An independent fresh-context review found the lock unspecified, the worst-case
+  wait understated (whole-app freeze during a failing refresh), and one wrong
+  number ("at most 864" — actually ~885 once the doubling ramp is counted). All
+  three fixed (round 6).
+- Documentation moved to the first commit, commits split smaller, this testing
+  plan added (round 7); commit names and terminology de-jargoned — including
+  renaming the "cache" to plain "stored rates," since nothing here is a caching
+  product (round 8).
+
+## AI assistance disclosure
+
+Per the assignment FAQ: this solution was developed with **Claude Code** (Anthropic's
+CLI agent) as the implementation partner, in a plan-first workflow:
+
+- **What the AI did:** explored the scaffold; probed the live rate-api container
+  to measure its real failure behavior (the 120s stalls, the 200-with-error
+  responses, the quota reset, the failure rates above); drafted the design
+  document; and writes the implementation commits.
+- **What the human did:** directed the design through eight recorded review
+  rounds (summarized above) — rejecting jargon, challenging and removing two
+  mechanisms (jitter, a call counter), redesigning the outage behavior around
+  exponential waits, demanding every number be true or labeled, reordering and
+  splitting the commit plan, and reviewing every commit's diff before it lands.
+- **Workflow:** design first (this README is commit 1), then small single-purpose
+  commits, each with its own tests, each reviewed by a human before landing. An
+  independent fresh-context AI review pass was also run over the design (round 6
+  above) before implementation began.
+
+This section is kept current: if the workflow changes in later commits, this
+description changes with it.
