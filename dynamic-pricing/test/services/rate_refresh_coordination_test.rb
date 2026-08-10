@@ -15,6 +15,7 @@ class RateRefreshCoordinationTest < ActiveSupport::TestCase
 
   teardown do
     StoredRate.delete_all
+    RefreshState.delete_all
     coordination = Rails.application.config.x.rate_refresh_coordination
     coordination[:completed_rounds] = 0
     coordination[:outcome] = nil
@@ -109,5 +110,67 @@ class RateRefreshCoordinationTest < ActiveSupport::TestCase
       RateRefreshService.refresh_shared!
     end
     assert_equal 2, api_calls, "sequential rounds are independent — sharing is only for in-flight waiters"
+  end
+
+  # -- Retry tier 2: the hold between failed refreshes --
+
+  def fail_one_refresh!(api_calls_counter)
+    always_failing = proc do
+      api_calls_counter[:count] += 1
+      raise RateApiClient::ServerError, "HTTP 500"
+    end
+    RateRefreshService.stub(:pause, nil) do
+      RateApiClient.stub(:fetch_rates, always_failing) do
+        assert_raises(RateApiClient::ServerError) { RateRefreshService.refresh_shared! }
+      end
+    end
+  end
+
+  test "after a failed refresh, the next attempt is refused instantly at zero upstream cost" do
+    freeze_time do
+      calls = { count: 0 }
+      fail_one_refresh!(calls)
+      assert_equal 3, calls[:count], "the failed refresh itself made its 3 tries"
+
+      error = assert_raises(RateRefreshService::OnHoldError) { RateRefreshService.refresh_shared! }
+      assert_equal 3, calls[:count], "an on-hold refusal must not touch the rate API"
+      assert_equal "RateApiClient::ServerError", error.cause_class
+      assert_includes error.message, "on hold"
+    end
+  end
+
+  test "when the hold elapses, refreshing resumes and a success clears the hold" do
+    freeze_time do
+      calls = { count: 0 }
+      fail_one_refresh!(calls)
+      travel 1.second # first hold is 1s
+
+      succeeding = lambda do |attributes|
+        calls[:count] += 1
+        api_response_for(attributes)
+      end
+      RateApiClient.stub(:fetch_rates, succeeding) do
+        RateRefreshService.refresh_shared!
+      end
+      assert_equal 4, calls[:count], "after the hold, the rate API is tried again"
+      assert_not RefreshState.current.on_hold?
+      assert_equal 0, RefreshState.current.consecutive_failures
+    end
+  end
+
+  test "each consecutive failed refresh doubles the hold" do
+    freeze_time do
+      calls = { count: 0 }
+      fail_one_refresh!(calls)
+      assert_equal Time.current + 1.second, RefreshState.current.next_attempt_allowed_at
+
+      travel 1.second
+      fail_one_refresh!(calls)
+      assert_equal Time.current + 2.seconds, RefreshState.current.next_attempt_allowed_at
+
+      travel 2.seconds
+      fail_one_refresh!(calls)
+      assert_equal Time.current + 4.seconds, RefreshState.current.next_attempt_allowed_at
+    end
   end
 end

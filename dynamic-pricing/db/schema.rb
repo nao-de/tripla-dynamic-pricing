@@ -10,7 +10,16 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_08_10_000001) do
+ActiveRecord::Schema[7.1].define(version: 2026_08_10_000002) do
+  create_table "refresh_states", force: :cascade do |t|
+    t.integer "consecutive_failures", default: 0, null: false
+    t.datetime "next_attempt_allowed_at"
+    t.string "last_error_class"
+    t.string "last_error_message"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+  end
+
   create_table "stored_rates", force: :cascade do |t|
     t.string "period", null: false
     t.string "hotel", null: false

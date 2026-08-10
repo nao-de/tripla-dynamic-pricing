@@ -31,21 +31,45 @@ class RateRefreshService
   MAX_TRIES = 3
   PAUSE_SECONDS = 0.2
 
+  # Raised instead of calling the rate API while refreshing is on hold after
+  # a failed refresh. Carries what failed and when trying again is allowed,
+  # so the web layer can tell the user something specific.
+  class OnHoldError < StandardError
+    attr_reader :cause_class, :cause_message, :retry_at
+
+    def initialize(state)
+      @cause_class = state.last_error_class
+      @cause_message = state.last_error_message
+      @retry_at = state.next_attempt_allowed_at
+      seconds_left = (retry_at - Time.current).ceil
+      super("rate refreshes are on hold for another #{seconds_left}s " \
+            "after a failed refresh (#{cause_class}: #{cause_message})")
+    end
+  end
+
   # The entry point request handlers use. Guarantees that simultaneous callers
   # produce exactly ONE rate API refresh: the first caller in (the leader) runs
   # refresh!; everyone who was already waiting when it finished consumes the
   # leader's outcome — its success, or its error — instead of firing their own.
   # Callers arriving AFTER a round completed start a fresh round (whether one
   # is needed at all is the caller's staleness check, made before calling this).
+  #
+  # Retry tier 2 lives here too: while a hold from a failed refresh is active,
+  # callers get an immediate OnHoldError at zero upstream cost.
   def self.refresh_shared!
     coordination = Rails.application.config.x.rate_refresh_coordination
     rounds_before_waiting = coordination[:completed_rounds]
     coordination[:lock].synchronize do
       if coordination[:completed_rounds] == rounds_before_waiting
         # No round finished while we waited for the lock: we are the leader.
+        state = RefreshState.current
+        raise OnHoldError.new(state) if state.on_hold?
+
         begin
           coordination[:outcome] = { value: refresh! }
+          state.record_success!
         rescue StandardError => e
+          state.record_failure!(e)
           coordination[:outcome] = { error: e }
           raise
         ensure
