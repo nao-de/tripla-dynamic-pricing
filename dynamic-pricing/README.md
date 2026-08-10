@@ -57,6 +57,15 @@ Valid parameter values — `period`: Summer, Autumn, Winter, Spring · `hotel`:
 FloatingPointResort, GitawayHotel, RecursionRetreat · `room`: SingletonRoom,
 BooleanTwin, RestfulKing.
 
+What the API returns: a success is
+`{"rate":"61800","fetched_at":"2026-08-10T04:41:49Z"}` — the rate is always
+text, and `fetched_at` (UTC) is when that rate was fetched from the pricing
+model, so consumers can judge its age. Failures return
+`{"error":"<one clear sentence>"}` with 400 for invalid parameters, 504 when
+the pricing model timed out, 503 when fresh rates are knowingly unavailable
+for a while (with a `Retry-After` header when the wait is known), and 502 for
+other upstream failures.
+
 Note: the pricing model allows **1,000 requests per day** and resets that counter
 when its container restarts (`docker compose restart rate-api`) — useful during
 development.
@@ -155,8 +164,12 @@ instead of prices.
 
 One client detects every trick the pricing model plays — including "HTTP 200 but
 actually an error" — and raises a distinctly named error for each. The web layer
-maps each to a status code and a human-readable message: 504 (timed out), 502
-(upstream failed), 503 (daily allowance spent). This also separates failures
+maps each to a status code and a human-readable message: 504 when the pricing
+model timed out; 503 when fresh rates are knowingly unavailable for a while
+(the daily allowance is spent, lookups are paused after repeated failures, or
+a rate was missing from a partial response); 502 for everything else upstream —
+including the cases that are really our own configuration's fault, where the
+message admits so. This also separates failures
 worth retrying from ones that can never succeed on retry (bad token, invalid
 request, spent allowance), which are not retried.
 **Cost:** a handful of small error classes.
@@ -278,8 +291,9 @@ absurd).
 
 ## How this design was reviewed
 
-This plan went through eight recorded review rounds before any code was written,
-and the review changed it materially — it was not a first draft accepted as-is:
+This design went through ten recorded review rounds — eight before any code
+was written, two more during implementation — and the review changed it
+materially; it was not a first draft accepted as-is:
 
 - A full rewrite for plain language (round 1).
 - Four clarifying questions that added the `fetched_at` response field, the
@@ -300,6 +314,10 @@ and the review changed it materially — it was not a first draft accepted as-is
   plan added (round 7); commit names and terminology de-jargoned — including
   renaming the "cache" to plain "stored rates," since nothing here is a caching
   product (round 8).
+- During implementation: a plain-English codebase guide was added as the final
+  commit (round 9), and the in-refresh pauses were simplified from doubling to
+  a fixed 200ms after a "keep it simple unless it earns its keep" challenge —
+  the doubling bought ~100ms in a corner case (round 10).
 
 ## AI assistance disclosure
 
@@ -310,7 +328,7 @@ CLI agent) as the implementation partner, in a plan-first workflow:
   to measure its real failure behavior (the 120s stalls, the 200-with-error
   responses, the quota reset, the failure rates above); drafted the design
   document; and writes the implementation commits.
-- **What the human did:** directed the design through eight recorded review
+- **What the human did:** directed the design through ten recorded review
   rounds (summarized above) — rejecting jargon, challenging and removing two
   mechanisms (jitter, a call counter), redesigning the outage behavior around
   exponential waits, demanding every number be true or labeled, reordering and

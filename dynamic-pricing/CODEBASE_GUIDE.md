@@ -31,8 +31,10 @@ re-fetch all 36 — because that model allows only 1,000 calls a day.
 1. Controller checks the three parameters are present and in the catalog
    (invalid → 400; these are the only user-fault errors).
 2. `PricingService` reads the stored rate. Fresh (< 5 minutes old) → serve it
-   with its `fetched_at`. **This is the path ~99% of requests take — one
-   database read, no network.**
+   with its `fetched_at`. **This is the path almost every request takes — one
+   database read, no network.** (At 10,000 requests/day, at most 288 — under
+   3% — can ever trigger a refresh, since one refresh renews all 36 rates for
+   5 minutes.)
 3. Stale or missing → `RateRefreshService.refresh_shared!`:
    - If another request's refresh is already running, wait and share its
      result — success or failure. Never fire a second call.
