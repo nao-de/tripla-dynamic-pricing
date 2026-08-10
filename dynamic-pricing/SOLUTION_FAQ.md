@@ -126,9 +126,12 @@ question that exposed the original outage design's unbounded spending, killed
 a jitter mechanism and a self-imposed call counter after making each justify
 what it actually prevented, and picked the final incomplete-response fix from
 weighed alternatives — rejecting one that would have tripled the healthy-day
-call cost. Every commit's diff was reviewed before it landed, and I can walk
-through any line of it — happily including the refresh coordination and the
-quota arithmetic, which are the parts worth grilling.
+call cost. The work ran on a custom LLM harness I use — plan first, then
+commit-by-commit execution where each diff stops for my review before landing,
+then validation from a clean clone — so every commit's diff was reviewed before
+it landed, and I can walk through any line of it — happily including the
+refresh coordination and the quota arithmetic, which are the parts worth
+grilling.
 
 ---
 

@@ -435,10 +435,16 @@ CLI agent) as the implementation partner, in a plan-first workflow:
   (documentation first, smaller steps); commissioned the adversarial review
   that found the design's one real hole, and decided seam by seam what got
   fixed versus defended; and reviewed every commit's diff before it landed.
-- **Workflow:** design first (this README is commit 1), then small single-purpose
-  commits, each with its own tests, each reviewed by a human before landing. An
-  independent fresh-context AI review pass was also run over the design (round 6
-  above) before implementation began.
+- **Workflow:** development ran on a custom LLM harness — a set of scripted
+  workflows the agent must follow — in three gated stages. *Plan*: the brief
+  distilled into traceable requirements and a commit sequence written before
+  any code, revised through the recorded review rounds. *Execute*: one commit
+  at a time, each carrying its own tests, each stopping for human review of
+  the diff before landing. *Validate*: the README followed literally from a
+  clean clone, and every requirement matched to a named test. On top of the
+  stages, fresh-context AI reviewers — given only the diff and the
+  requirements, never the implementation conversation — audited the design
+  before coding began and the finished code after.
 
 This section is kept current: if the workflow changes in later commits, this
 description changes with it.
