@@ -83,6 +83,39 @@ re-fetch all 36 — because that model allows only 1,000 calls a day.
 Tests never contact the real `rate-api` (it fails on purpose at random —
 tests would flake); its behavior is faked per test.
 
+## What the scaffold provided vs. what this submission changed
+
+For a reader who wants to review the *work* rather than the whole repo:
+
+**Untouched from the scaffold:** the routes, `BaseService`, `ApplicationRecord`/
+`ApplicationController`, `docker-compose.yml`, the Gemfile (no dependencies
+added or removed), and the test setup (`test_helper.rb`).
+
+**Modified:**
+- `lib/rate_api_client.rb` — was a bare HTTP call with no time limit and no
+  error checking; gained the 2-second timeout, the eight named error classes,
+  batch fetching, and rate-to-text normalization. The old unchecked `get_rate`
+  method was removed.
+- `app/services/api/v1/pricing_service.rb` — was "call the API every time";
+  rewritten to serve from stored rates and refresh only when stale.
+- `app/controllers/api/v1/pricing_controller.rb` — kept its validation shape;
+  its allowlists now reference one shared source, and it gained the
+  per-failure status mapping (504/503/502) and `fetched_at` in the response.
+- `Dockerfile` — one fix: remove a stale server pid file at startup so an
+  unclean shutdown can't block the next boot.
+- `test/controllers/pricing_controller_test.rb` — the scaffold's 7 tests all
+  survive (adapted to the new flow, none deleted) plus the new end-to-end
+  tests.
+- `README.md` — the assignment text became the design document.
+
+**Added from scratch:** everything else — `StoredRate` and `RefreshState` with
+their migrations (the scaffold had no tables), `RateRefreshService`, the
+coordination initializer, `EventLog`, all test files except the controller
+one, and the three documents (`README` rewrite, this guide, `SOLUTION_FAQ`).
+
+The git history tells the same story commit by commit — each one is a single
+step with its reasoning in the message.
+
 ## Gotchas that will actually bite you
 
 - **Run tests inside the container**, from this directory:
