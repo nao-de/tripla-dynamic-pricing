@@ -9,6 +9,10 @@ serves as the design document the rest of the commit history builds against. Eve
 design choice below carries its reasoning and its cost; the assumptions are listed
 exactly as they were decided.
 
+Two companion documents: [CODEBASE_GUIDE.md](CODEBASE_GUIDE.md) — written *last*,
+a plain-English map of the code as actually built (start there to continue
+development) — and this file, the *why* behind it.
+
 ## TL;DR
 
 The assignment gives us an impossible-looking mismatch: users will ask for hotel
