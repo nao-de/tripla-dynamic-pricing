@@ -87,20 +87,27 @@ class RateRefreshService
         end
 
         begin
-          coordination[:outcome] = { value: refresh! }
-          state.record_success!
+          fetched_at = refresh!
+          # The outcome is published BEFORE any bookkeeping, in both branches:
+          # what waiters consume must always be THIS round's true result, even
+          # if a status write fails at the worst moment. Bookkeeping failures
+          # are logged, never allowed to replace or mask the outcome.
+          coordination[:outcome] = { value: fetched_at }
+          record_quietly { state.record_success! }
+          fetched_at
         rescue StandardError => e
-          state.record_failure!(e)
-          EventLog.warn(:refresh_hold_started,
-                        wait_seconds: RefreshState.wait_seconds_after(state.consecutive_failures),
-                        consecutive_failures: state.consecutive_failures,
-                        error: e.class.name)
           coordination[:outcome] = { error: e }
+          record_quietly do
+            state.record_failure!(e)
+            EventLog.warn(:refresh_hold_started,
+                          wait_seconds: RefreshState.wait_seconds_after(state.consecutive_failures),
+                          consecutive_failures: state.consecutive_failures,
+                          error: e.class.name)
+          end
           raise
         ensure
           coordination[:completed_rounds] += 1
         end
-        coordination[:outcome][:value]
       else
         # A round finished while we waited: consume the leader's outcome.
         # Retrying ourselves here would defeat the point of waiting — the
@@ -151,6 +158,15 @@ class RateRefreshService
     # Separate method so tests can observe pauses without really sleeping.
     def pause(seconds)
       sleep(seconds)
+    end
+
+    # Bookkeeping (the hold-status row, its log line) must never change what a
+    # round reports: a failed status write is logged and swallowed, so the
+    # refresh outcome — already published — stands untouched.
+    def record_quietly
+      yield
+    rescue StandardError => e
+      EventLog.warn(:refresh_bookkeeping_failed, error: e.class.name)
     end
 
     # One rate API call, with its duration and outcome logged whether it

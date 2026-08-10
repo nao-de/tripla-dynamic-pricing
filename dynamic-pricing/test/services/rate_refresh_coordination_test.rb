@@ -175,6 +175,35 @@ class RateRefreshCoordinationTest < ActiveSupport::TestCase
     end
   end
 
+  # -- Bookkeeping failures must never change what a round reports --
+
+  def state_with_broken(method_name)
+    state = RefreshState.create!
+    state.define_singleton_method(method_name) { |*| raise ActiveRecord::StatementTimeout, "database busy" }
+    state
+  end
+
+  test "a successful refresh survives a failing status write" do
+    RefreshState.stub(:current, state_with_broken(:record_success!)) do
+      RateApiClient.stub(:fetch_rates, ->(attrs) { api_response_for(attrs) }) do
+        RateRefreshService.refresh_shared! # must not raise
+      end
+    end
+    assert_equal 36, StoredRate.count, "the refresh's data stands even though bookkeeping failed"
+  end
+
+  test "a failed refresh reports its own error even when the status write also fails" do
+    RefreshState.stub(:current, state_with_broken(:record_failure!)) do
+      api_down = proc { raise RateApiClient::ServerError, "HTTP 500" }
+      RateRefreshService.stub(:pause, nil) do
+        RateApiClient.stub(:fetch_rates, api_down) do
+          error = assert_raises(RateApiClient::ServerError) { RateRefreshService.refresh_shared! }
+          assert_equal "HTTP 500", error.message, "the original error, not the bookkeeping one"
+        end
+      end
+    end
+  end
+
   test "each consecutive failed refresh doubles the hold" do
     freeze_time do
       calls = { count: 0 }
