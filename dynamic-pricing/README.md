@@ -370,9 +370,9 @@ well-tested solution to the core problem:
 
 ## How this design was reviewed
 
-This design went through ten recorded review rounds — eight before any code
-was written, two more during implementation — and the review changed it
-materially; it was not a first draft accepted as-is:
+This design went through eleven recorded review rounds — eight before any
+code was written, three during and after implementation — and the review
+changed it materially; it was not a first draft accepted as-is:
 
 - A full rewrite for plain language (round 1).
 - Four clarifying questions that added the `fetched_at` response field, the
@@ -397,6 +397,14 @@ materially; it was not a first draft accepted as-is:
   commit (round 9), and the in-refresh pauses were simplified from doubling to
   a fixed 200ms after a "keep it simple unless it earns its keep" challenge —
   the doubling bought ~100ms in a corner case (round 10).
+- After validation, an adversarial "interviewer questions" pass found the one
+  real hole in the design: a persistently incomplete API answer counted as
+  success, so every request for the missing rate could trigger its own
+  refresh — unbounded spending, the exact thing the design exists to prevent.
+  Fixed (round 11): an incomplete answer keeps the rates it did return but
+  counts as a failed round, so the doubling pause paces further attempts; and
+  after any failed refresh the serving code re-checks the store, so a rate
+  that DID arrive is served rather than errored about.
 
 ## AI assistance disclosure
 
@@ -407,7 +415,7 @@ CLI agent) as the implementation partner, in a plan-first workflow:
   to measure its real failure behavior (the 120s stalls, the 200-with-error
   responses, the quota reset, the failure rates above); drafted the design
   document; and writes the implementation commits.
-- **What the human did:** directed the design through ten recorded review
+- **What the human did:** directed the design through eleven recorded review
   rounds (summarized above) — rejecting jargon, challenging and removing two
   mechanisms (jitter, a call counter), redesigning the outage behavior around
   exponential waits, demanding every number be true or labeled, reordering and

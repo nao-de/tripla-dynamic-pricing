@@ -206,7 +206,53 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
         period: "Summer", hotel: "FloatingPointResort", room: "SingletonRoom"
       }
       assert_response :service_unavailable
-      assert_includes JSON.parse(@response.body)["error"], "No fresh rate"
+      body = JSON.parse(@response.body)
+      assert_includes body["error"], "left this room's rate out"
+      assert_nil body["rate"], "the stale 11111 must never be served"
+    end
+  end
+
+  # The hole this design must not have: an API that persistently leaves one
+  # rate out of otherwise-successful answers. Before the fix, each request for
+  # the missing rate triggered its own refresh — API spending at user-traffic
+  # speed. This test fails on that version (3 calls instead of 1).
+  test "repeated requests for a persistently missing rate do not each spend an API call" do
+    freeze_time do
+      api_calls = 0
+      always_missing_mine = lambda do |_attributes|
+        api_calls += 1
+        [{ "period" => "Winter", "hotel" => "GitawayHotel", "room" => "RestfulKing", "rate" => "9" }]
+      end
+      RateApiClient.stub(:fetch_rates, always_missing_mine) do
+        3.times do
+          get api_v1_pricing_url, params: {
+            period: "Summer", hotel: "FloatingPointResort", room: "SingletonRoom"
+          }
+          assert_response :service_unavailable
+        end
+      end
+      assert_equal 1, api_calls,
+                   "the pause must stop request traffic from converting into API calls"
+    end
+  end
+
+  test "a partial refresh still serves the rates it did return" do
+    stale = store_fresh_rate(rate: "11111")
+    stale.update!(fetched_at: 6.minutes.ago)
+
+    # The API returns ONLY the combination this user wants — incomplete
+    # overall, but containing exactly the data this request needs.
+    only_mine = lambda do |_attributes|
+      [{ "period" => "Summer", "hotel" => "FloatingPointResort",
+         "room" => "SingletonRoom", "rate" => "22222" }]
+    end
+    RateApiClient.stub(:fetch_rates, only_mine) do
+      get api_v1_pricing_url, params: {
+        period: "Summer", hotel: "FloatingPointResort", room: "SingletonRoom"
+      }
+      assert_response :success
+      assert_equal "22222", JSON.parse(@response.body)["rate"],
+                   "data that arrived must be served even though the refresh counts as failed"
     end
   end
 

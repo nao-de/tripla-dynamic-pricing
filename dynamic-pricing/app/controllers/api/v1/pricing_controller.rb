@@ -17,6 +17,7 @@ class Api::V1::PricingController < ApplicationController
   ERROR_STATUSES = {
     RateApiClient::TimeoutError => :gateway_timeout,
     RateApiClient::QuotaExhaustedError => :service_unavailable,
+    RateRefreshService::IncompleteResponseError => :service_unavailable,
     RateRefreshService::OnHoldError => :service_unavailable
   }.freeze
 

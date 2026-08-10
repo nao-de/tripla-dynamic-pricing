@@ -8,10 +8,12 @@
 # under design decision 1 in the README).
 #
 # Contract on failure: raises the RateApiClient error untouched; nothing is
-# stored. Contract on partial success: entries the API did return are stored,
-# combinations it omitted simply stay stale (and will trigger another refresh);
-# entries for combinations we never asked about are ignored, so the table can
-# only ever hold the 36 real combinations.
+# stored. Contract on an INCOMPLETE response: entries the API did return are
+# stored (their users get fresh rates), but the round counts as failed —
+# IncompleteResponseError — so the doubling pause paces further attempts;
+# combinations it omitted stay stale until then. Entries for combinations we
+# never asked about are ignored, so the table can only ever hold the 36 real
+# combinations.
 #
 # Deliberately NOT a BaseService (run/valid?/errors) service like the others:
 # failure here is communicated by raising, because the coalescing entry point
@@ -36,6 +38,15 @@ class RateRefreshService
   # identical retry cannot help.
   MAX_TRIES = 3
   PAUSE_SECONDS = 0.2
+
+  # Raised when the rate API answered but left out combinations we asked for.
+  # The rates it DID return are already stored by then — real data is kept —
+  # but the round counts as failed, so the doubling pause gates the next
+  # attempt. Without that, every request for a persistently-missing rate
+  # could trigger its own refresh and burn the daily allowance. Deliberately
+  # NOT retried within the refresh: the answer was well-formed, so there is
+  # no evidence an immediate retry would come back any more complete.
+  class IncompleteResponseError < StandardError; end
 
   # Raised instead of calling the rate API while refreshing is on hold after
   # a failed refresh. Carries what failed and when trying again is allowed,
@@ -116,6 +127,12 @@ class RateRefreshService
               "rate API response contained none of the requested combinations"
       end
       StoredRate.upsert_all(rows, unique_by: %i[period hotel room], record_timestamps: true)
+      if rows.length < ALL_COMBINATIONS.length
+        EventLog.warn(:refresh_incomplete, stored: rows.length,
+                      missing: ALL_COMBINATIONS.length - rows.length, tries: tries)
+        raise IncompleteResponseError,
+              "rate API returned only #{rows.length} of #{ALL_COMBINATIONS.length} requested rates"
+      end
       EventLog.info(:refresh_succeeded, stored: rows.length, tries: tries)
       fetched_at
     rescue RateApiClient::Error => e

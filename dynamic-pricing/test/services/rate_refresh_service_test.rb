@@ -47,12 +47,26 @@ class RateRefreshServiceTest < ActiveSupport::TestCase
     assert updated.fresh?
   end
 
-  test "a partial response stores what came back and leaves the rest alone" do
+  test "an incomplete response stores what came back but counts as a failure" do
     partial = api_response_for([{ period: "Summer", hotel: "FloatingPointResort", room: "SingletonRoom" }])
     RateApiClient.stub(:fetch_rates, partial) do
-      RateRefreshService.refresh!
+      assert_raises(RateRefreshService::IncompleteResponseError) { RateRefreshService.refresh! }
     end
-    assert_equal 1, StoredRate.count
+    assert_equal 1, StoredRate.count, "the rate that did arrive is kept"
+  end
+
+  test "an incomplete response is not retried within the refresh" do
+    calls = 0
+    partial = lambda do |_attributes|
+      calls += 1
+      api_response_for([{ period: "Summer", hotel: "FloatingPointResort", room: "SingletonRoom" }])
+    end
+    RateRefreshService.stub(:pause, nil) do
+      RateApiClient.stub(:fetch_rates, partial) do
+        assert_raises(RateRefreshService::IncompleteResponseError) { RateRefreshService.refresh! }
+      end
+    end
+    assert_equal 1, calls, "a well-formed but incomplete answer gives no reason to ask again 200ms later"
   end
 
   test "entries for combinations we never asked about are ignored" do

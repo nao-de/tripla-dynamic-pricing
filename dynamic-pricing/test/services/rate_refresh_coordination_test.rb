@@ -158,6 +158,23 @@ class RateRefreshCoordinationTest < ActiveSupport::TestCase
     end
   end
 
+  test "an incomplete response starts the hold, pacing further attempts" do
+    freeze_time do
+      partial = ->(_attributes) { api_response_for([RateRefreshService::ALL_COMBINATIONS.first]) }
+      RateApiClient.stub(:fetch_rates, partial) do
+        assert_raises(RateRefreshService::IncompleteResponseError) { RateRefreshService.refresh_shared! }
+      end
+      assert RefreshState.current.on_hold?, "the missing rates must not be re-fetchable instantly"
+      assert_equal 1, RefreshState.current.consecutive_failures
+
+      # During the hold, another attempt is refused at zero upstream cost.
+      never_called = proc { flunk "no rate API call may happen during the hold" }
+      RateApiClient.stub(:fetch_rates, never_called) do
+        assert_raises(RateRefreshService::OnHoldError) { RateRefreshService.refresh_shared! }
+      end
+    end
+  end
+
   test "each consecutive failed refresh doubles the hold" do
     freeze_time do
       calls = { count: 0 }

@@ -32,10 +32,18 @@ module Api::V1
       begin
         RateRefreshService.refresh_shared!
       rescue StandardError => e
-        # The refresh failed (or is on hold after a recent failure). Per the
-        # design: never serve a rate older than 5 minutes — a clear,
-        # per-error message instead, with the error kept for the controller
-        # to pick the right HTTP status.
+        # The refresh failed (or is on hold after a recent failure). But an
+        # incomplete response still stores the rates it DID contain — so
+        # re-check before erroring: if this rate arrived, serve it.
+        stored = find_stored_rate
+        if stored&.fresh?
+          serve(stored)
+          log_lookup(:served_after_refresh)
+          return
+        end
+        # No fresh rate obtainable. Per the design: never serve a rate older
+        # than 5 minutes — a clear, per-error message instead, with the error
+        # kept for the controller to pick the right HTTP status.
         @refresh_error = e
         errors << message_for(e)
         log_lookup(:refresh_failed, error: e.class.name)
@@ -47,8 +55,9 @@ module Api::V1
         serve(stored)
         log_lookup(:served_after_refresh)
       else
-        # The refresh succeeded but this combination wasn't in the response
-        # (the API may answer partially). Its stored rate is still stale.
+        # Defensive net: a fully successful refresh stores every combination,
+        # so this should be unreachable — but serving code must never crash
+        # on a surprise, so the honest error stays.
         errors << "No fresh rate is available for this room right now. Please try again shortly."
         log_lookup(:no_fresh_rate)
       end
@@ -66,6 +75,8 @@ module Api::V1
         "The pricing service could not be reached. Please try again shortly."
       when RateApiClient::QuotaExhaustedError
         "The daily allowance of pricing lookups is used up. Fresh rates resume when it resets — please try again later."
+      when RateRefreshService::IncompleteResponseError
+        "The pricing service left this room's rate out of its answer. Please try again shortly."
       when RateRefreshService::OnHoldError
         "Rate lookups are paused for a moment after repeated pricing-service failures. Please try again shortly."
       when RateApiClient::AuthError, RateApiClient::InvalidRequestError
