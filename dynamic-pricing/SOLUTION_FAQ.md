@@ -117,13 +117,16 @@ change, like the pricing model pushing updates to us.
 **12. "How did you use AI, and what did you actually do?"**
 
 It's disclosed in the README. Claude Code wrote the implementation commits and
-probed the API; I directed the design through eleven recorded review rounds —
-and those rounds changed real things: I killed a jitter mechanism it proposed
-as cargo-cult, killed a self-imposed call counter after making it justify what
-the counter actually prevented (nothing), and redesigned the outage behavior
-around the doubling pause. Every commit's diff was reviewed before it landed,
-and I can walk through any line of it — happily including the refresh
-coordination and the quota arithmetic, which are the parts worth grilling.
+probed the API; I held the design authority — twelve recorded review rounds
+that changed real things. I specified the coalescing semantics (waiters
+consume the in-flight refresh's result, never retry in turn), asked the
+question that exposed the original outage design's unbounded spending, killed
+a jitter mechanism and a self-imposed call counter after making each justify
+what it actually prevented, and picked the final incomplete-response fix from
+weighed alternatives — rejecting one that would have tripled the healthy-day
+call cost. Every commit's diff was reviewed before it landed, and I can walk
+through any line of it — happily including the refresh coordination and the
+quota arithmetic, which are the parts worth grilling.
 
 ---
 

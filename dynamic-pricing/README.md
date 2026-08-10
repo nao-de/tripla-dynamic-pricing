@@ -420,11 +420,19 @@ CLI agent) as the implementation partner, in a plan-first workflow:
   to measure its real failure behavior (the 120s stalls, the 200-with-error
   responses, the quota reset, the failure rates above); drafted the design
   document; and writes the implementation commits.
-- **What the human did:** directed the design through twelve recorded review
-  rounds (summarized above) — rejecting jargon, challenging and removing two
-  mechanisms (jitter, a call counter), redesigning the outage behavior around
-  exponential waits, demanding every number be true or labeled, reordering and
-  splitting the commit plan, and reviewing every commit's diff before it lands.
+- **What the human did:** held design authority throughout the twelve review
+  rounds. Specified the request-coalescing semantics (simultaneous requests
+  must consume the in-flight refresh's result, never retry in turn); asked the
+  question that exposed the original outage design's unbounded spending, and
+  drove its replacement with the doubling pause; killed two proposed
+  mechanisms (jitter, a self-imposed call counter) by requiring each to
+  justify what it actually prevented; chose the final shape of the
+  incomplete-response fix from weighed alternatives — rejecting a version
+  that would have tripled the healthy-day call cost; set the plain-language
+  standard every document follows and restructured the commit plan
+  (documentation first, smaller steps); commissioned the adversarial review
+  that found the design's one real hole, and decided seam by seam what got
+  fixed versus defended; and reviewed every commit's diff before it landed.
 - **Workflow:** design first (this README is commit 1), then small single-purpose
   commits, each with its own tests, each reviewed by a human before landing. An
   independent fresh-context AI review pass was also run over the design (round 6
