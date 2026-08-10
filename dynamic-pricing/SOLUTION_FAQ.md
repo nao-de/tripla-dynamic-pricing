@@ -94,14 +94,14 @@ code never falls back to a stale one, and there's a test proving that too.
 
 **10. "What are the weaknesses? What would you fix first?"**
 
-They're listed in the README, deliberately. First: there's a rare ordering
-issue in the refresh bookkeeping — if a small status write fails at the wrong
-moment, waiting requests can get the wrong error. Nobody ever gets stale data,
-so I documented it rather than churn a validated build. Second: a connection
-that drops mid-response skips the retry path — it still ends as a clean 502,
-but it should be classified as retryable; that's a one-line fix I'd land
-first. And the design assumes one app process — the lock is in memory — which
-is fine for the provided setup but is the boundary where Redis comes in.
+They're listed in the README, deliberately — and the two sharpest ones found
+in review got fixed rather than just documented: a rare bookkeeping-ordering
+issue that could hand waiting requests the wrong error, and connections dying
+mid-exchange skipping the retry path. What remains: the design assumes one app
+process — the lock is in memory — which is fine for the provided setup but is
+the boundary where Redis comes in; and the test suite fakes the HTTP client,
+so the exact wire format is verified by hand rather than by a test — a small
+local-server test would close that, and it's first on the list.
 
 **11. "How does this scale?"**
 

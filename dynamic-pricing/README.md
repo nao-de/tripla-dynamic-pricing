@@ -354,25 +354,24 @@ well-tested solution to the core problem:
 
 ## What I'd do next
 
-1. **Fix the outcome-publication ordering** in `RateRefreshService`'s leader
-   path: if the small bookkeeping write fails mid-refresh, waiting requests can
-   receive the wrong round's outcome. The never-serve-stale rule holds
-   regardless (found by review, low risk) — but it's the weakest seam in the
-   code and I'd close it first.
-2. **Rescue mid-connection drops** (`ECONNRESET`, `EPIPE`, `EOFError`) in the
-   client so they count as retryable connection failures instead of skipping
-   the retry tier (they currently still end as a clean 502).
-3. **A scheduled refresh** if a latency guarantee ever appears — it removes the
+1. **A wire-format test** — a tiny local HTTP server asserting the exact
+   request body and headers the client sends (the suite fakes the client, so
+   the wire format is verified by hand today).
+2. **A scheduled refresh** if a latency guarantee ever appears — it removes the
    one-user wait per window at the cost of job infrastructure.
-4. **Redis for the rates and the lock** when the app runs as more than one
+3. **Redis for the rates and the lock** when the app runs as more than one
    process — the documented boundary of the current design.
-5. **Group-based fetching** if the catalog outgrows one batched call
+4. **Group-based fetching** if the catalog outgrows one batched call
    (the "Known limit" under decision 1).
+
+Two earlier entries on this list — the outcome-publication ordering seam and
+unretried mid-exchange connection drops — were fixed after the adversarial
+review pass rather than left documented (review round 12).
 
 ## How this design was reviewed
 
-This design went through eleven recorded review rounds — eight before any
-code was written, three during and after implementation — and the review
+This design went through twelve recorded review rounds — eight before any
+code was written, four during and after implementation — and the review
 changed it materially; it was not a first draft accepted as-is:
 
 - A full rewrite for plain language (round 1).
@@ -406,6 +405,11 @@ changed it materially; it was not a first draft accepted as-is:
   counts as a failed round, so the doubling pause paces further attempts; and
   after any failed refresh the serving code re-checks the store, so a rate
   that DID arrive is served rather than errored about.
+- The same pass closed the remaining known seams (round 12): a refresh round's
+  outcome is now published before its bookkeeping (a failing status write can
+  no longer hand waiters the wrong result), connections that die mid-exchange
+  are retried like other transient failures, and rates stamped in the future
+  (a backward clock correction) count as stale.
 
 ## AI assistance disclosure
 
@@ -416,7 +420,7 @@ CLI agent) as the implementation partner, in a plan-first workflow:
   to measure its real failure behavior (the 120s stalls, the 200-with-error
   responses, the quota reset, the failure rates above); drafted the design
   document; and writes the implementation commits.
-- **What the human did:** directed the design through eleven recorded review
+- **What the human did:** directed the design through twelve recorded review
   rounds (summarized above) — rejecting jargon, challenging and removing two
   mechanisms (jitter, a call counter), redesigning the outage behavior around
   exponential waits, demanding every number be true or labeled, reordering and
