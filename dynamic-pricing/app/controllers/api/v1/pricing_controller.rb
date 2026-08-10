@@ -16,7 +16,7 @@ class Api::V1::PricingController < ApplicationController
     service = Api::V1::PricingService.new(period:, hotel:, room:)
     service.run
     if service.valid?
-      render json: { rate: service.result }
+      render json: { rate: service.result, fetched_at: service.fetched_at.utc.iso8601 }
     else
       render json: { error: service.errors.join(', ') }, status: :bad_request
     end

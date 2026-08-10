@@ -46,6 +46,17 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "the response says when the served rate was fetched" do
+    freeze_time do
+      store_fresh_rate
+      get api_v1_pricing_url, params: {
+        period: "Summer", hotel: "FloatingPointResort", room: "SingletonRoom"
+      }
+      assert_response :success
+      assert_equal Time.current.utc.iso8601, JSON.parse(@response.body)["fetched_at"]
+    end
+  end
+
   test "a fresh stored rate is served without any rate API call" do
     store_fresh_rate(rate: "42000")
     never_called = proc { flunk "the rate API must not be called when the stored rate is fresh" }

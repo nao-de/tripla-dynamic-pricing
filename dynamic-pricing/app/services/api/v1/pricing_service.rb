@@ -5,6 +5,12 @@ module Api::V1
   # trigger a refresh (of all 36 rates, shared with any simultaneous
   # requests), then serves from what the refresh stored.
   class PricingService < BaseService
+    # When the served rate was fetched from the pricing model. Freshness is
+    # guaranteed at the moment WE serve; transit time to the user is outside
+    # any server's control, so this lets consumers judge a rate's age
+    # themselves (decided in plan review round 2 — no freshness buffer).
+    attr_reader :fetched_at
+
     def initialize(period:, hotel:, room:)
       @period = period
       @hotel = hotel
@@ -14,7 +20,7 @@ module Api::V1
     def run
       stored = find_stored_rate
       if stored&.fresh?
-        @result = stored.rate
+        serve(stored)
         return
       end
 
@@ -31,7 +37,7 @@ module Api::V1
 
       stored = find_stored_rate
       if stored&.fresh?
-        @result = stored.rate
+        serve(stored)
       else
         # The refresh succeeded but this combination wasn't in the response
         # (the API may answer partially). Its stored rate is still stale.
@@ -40,6 +46,11 @@ module Api::V1
     end
 
     private
+
+    def serve(stored)
+      @result = stored.rate
+      @fetched_at = stored.fetched_at
+    end
 
     def find_stored_rate
       StoredRate.find_rate(period: @period, hotel: @hotel, room: @room)
