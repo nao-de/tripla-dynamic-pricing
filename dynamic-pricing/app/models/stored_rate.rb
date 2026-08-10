@@ -16,9 +16,15 @@ class StoredRate < ApplicationRecord
   # fetch was sent, so this age can only ever overestimate the rate's real
   # age — the safe side of the rule. A rate is stale the moment its age
   # REACHES 300 seconds: at 299s it may be served, at exactly 300s it may not.
+  #
+  # A NEGATIVE age means the rate claims to be from the future — possible if
+  # the server's clock is corrected backward (e.g. a time-sync step). Trusting
+  # such a rate could serve it long past its real deadline, so it counts as
+  # stale and one refresh re-stamps it with the corrected clock.
   VALID_FOR = 5.minutes
 
   def fresh?
-    (Time.current - fetched_at) < VALID_FOR
+    age = Time.current - fetched_at
+    age >= 0 && age < VALID_FOR
   end
 end

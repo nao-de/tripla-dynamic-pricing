@@ -69,4 +69,11 @@ class StoredRateTest < ActiveSupport::TestCase
       assert_not rate.fresh?
     end
   end
+
+  test "a rate stamped in the future counts as stale" do
+    # A backward clock correction can leave stored rates claiming to be from
+    # the future; trusting them could serve rates long past their deadline.
+    rate = StoredRate.new(valid_attributes.merge(fetched_at: 2.minutes.from_now))
+    assert_not rate.fresh?
+  end
 end
