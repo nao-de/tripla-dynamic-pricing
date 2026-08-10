@@ -31,6 +31,38 @@ class RateRefreshService
   MAX_TRIES = 3
   PAUSE_SECONDS = 0.2
 
+  # The entry point request handlers use. Guarantees that simultaneous callers
+  # produce exactly ONE rate API refresh: the first caller in (the leader) runs
+  # refresh!; everyone who was already waiting when it finished consumes the
+  # leader's outcome — its success, or its error — instead of firing their own.
+  # Callers arriving AFTER a round completed start a fresh round (whether one
+  # is needed at all is the caller's staleness check, made before calling this).
+  def self.refresh_shared!
+    coordination = Rails.application.config.x.rate_refresh_coordination
+    rounds_before_waiting = coordination[:completed_rounds]
+    coordination[:lock].synchronize do
+      if coordination[:completed_rounds] == rounds_before_waiting
+        # No round finished while we waited for the lock: we are the leader.
+        begin
+          coordination[:outcome] = { value: refresh! }
+        rescue StandardError => e
+          coordination[:outcome] = { error: e }
+          raise
+        ensure
+          coordination[:completed_rounds] += 1
+        end
+        coordination[:outcome][:value]
+      else
+        # A round finished while we waited: consume the leader's outcome.
+        # Retrying ourselves here would defeat the point of waiting — the
+        # leader just asked the rate API, three times, milliseconds ago.
+        outcome = coordination[:outcome]
+        raise outcome[:error] if outcome[:error]
+        outcome[:value]
+      end
+    end
+  end
+
   def self.refresh!
     tries = 0
     begin
