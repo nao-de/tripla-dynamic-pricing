@@ -119,9 +119,11 @@ flowchart LR
     R -->|"failure"| E["clear error: 504 / 503 / 502"]
 ```
 
-Almost every request takes the top path — one database read, no network. Only
-the first request to find the stored rates stale (at most 288 a day) takes the
-bottom path, and simultaneous requests share that one refresh. The full
+Almost every request takes the top path — one database read, no network. When
+refreshes succeed, at most 288 requests a day (one per 5-minute window) take
+the bottom path, and simultaneous ones share that single refresh. During
+failure stretches more requests reach the bottom path, but almost all are
+refused instantly by the hold at zero upstream cost. The full
 file-by-file tour lives in [CODEBASE_GUIDE.md](CODEBASE_GUIDE.md).
 
 ## The design
@@ -311,7 +313,7 @@ absurd).
 ## Observability
 
 Every meaningful event is one parseable log line of `key=value` pairs
-(`lib/event_log.rb` — no logging gem, 27 lines):
+(`lib/event_log.rb` — no logging gem, 26 lines):
 
 ```
 event=rate_lookup period=Summer hotel=GitawayHotel room=BooleanTwin outcome=served_fresh
