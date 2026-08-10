@@ -8,6 +8,18 @@ class Api::V1::PricingController < ApplicationController
 
   before_action :validate_params
 
+  # Which HTTP status each refresh failure deserves. Everything here is an
+  # upstream or server-side problem — never the client's fault, so never 400:
+  #   504 the pricing model timed out on us
+  #   503 fresh rates are knowingly unavailable for a while (allowance spent,
+  #       or lookups paused after repeated failures)
+  #   502 the pricing model failed, was unreachable, or answered nonsense
+  ERROR_STATUSES = {
+    RateApiClient::TimeoutError => :gateway_timeout,
+    RateApiClient::QuotaExhaustedError => :service_unavailable,
+    RateRefreshService::OnHoldError => :service_unavailable
+  }.freeze
+
   def index
     period = params[:period]
     hotel  = params[:hotel]
@@ -18,11 +30,29 @@ class Api::V1::PricingController < ApplicationController
     if service.valid?
       render json: { rate: service.result, fetched_at: service.fetched_at.utc.iso8601 }
     else
-      render json: { error: service.errors.join(', ') }, status: :bad_request
+      set_retry_after(service.refresh_error)
+      render json: { error: service.errors.join(', ') },
+             status: error_status(service.refresh_error)
     end
   end
 
   private
+
+  def error_status(error)
+    # No error object means the refresh itself worked but this combination
+    # wasn't in the response — a fresh rate is knowingly unavailable: 503.
+    return :service_unavailable if error.nil?
+
+    ERROR_STATUSES.fetch(error.class, :bad_gateway)
+  end
+
+  # When we know how long the pause lasts, say so in the standard header.
+  def set_retry_after(error)
+    return unless error.is_a?(RateRefreshService::OnHoldError)
+
+    seconds = (error.retry_at - Time.current).ceil
+    response.headers["Retry-After"] = seconds.to_s if seconds.positive?
+  end
 
   def validate_params
     # Validate required parameters

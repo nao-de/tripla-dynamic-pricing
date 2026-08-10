@@ -37,12 +37,69 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
           room: "SingletonRoom"
         }
 
-        assert_response :bad_request
+        assert_response :bad_gateway
         assert_equal "application/json", @response.media_type
 
         json_response = JSON.parse(@response.body)
-        assert_includes json_response["error"], "temporarily unavailable"
+        assert_includes json_response["error"], "failed while calculating"
       end
+    end
+  end
+
+  # -- Each way the pricing model fails gets its own status and message --
+
+  def request_pricing_with_api_raising(error)
+    raising = proc { raise error }
+    RateRefreshService.stub(:pause, nil) do
+      RateApiClient.stub(:fetch_rates, raising) do
+        get api_v1_pricing_url, params: {
+          period: "Summer", hotel: "FloatingPointResort", room: "SingletonRoom"
+        }
+      end
+    end
+    JSON.parse(@response.body)["error"]
+  end
+
+  test "a pricing model timeout returns 504 with a clear message" do
+    message = request_pricing_with_api_raising(RateApiClient::TimeoutError.new("no answer in 2s"))
+    assert_response :gateway_timeout
+    assert_includes message, "took too long"
+  end
+
+  test "an unreachable pricing model returns 502 with a clear message" do
+    message = request_pricing_with_api_raising(RateApiClient::ConnectionFailedError.new("refused"))
+    assert_response :bad_gateway
+    assert_includes message, "could not be reached"
+  end
+
+  test "a spent daily allowance returns 503 with a clear message" do
+    message = request_pricing_with_api_raising(RateApiClient::QuotaExhaustedError.new("HTTP 429"))
+    assert_response :service_unavailable
+    assert_includes message, "daily allowance"
+  end
+
+  test "a rejected token returns 502 and admits the fault is ours" do
+    message = request_pricing_with_api_raising(RateApiClient::AuthError.new("HTTP 401"))
+    assert_response :bad_gateway
+    assert_includes message, "our side, not yours"
+  end
+
+  test "while lookups are paused after failures, requests get 503 and a Retry-After header" do
+    freeze_time do
+      # First request: the refresh fails outright, starting the hold.
+      request_pricing_with_api_raising(RateApiClient::ServerError.new("HTTP 500"))
+      assert_response :bad_gateway
+
+      # Second request arrives during the hold: refused instantly, told when to retry.
+      never_called = proc { flunk "no rate API call may happen during the hold" }
+      RateApiClient.stub(:fetch_rates, never_called) do
+        get api_v1_pricing_url, params: {
+          period: "Summer", hotel: "FloatingPointResort", room: "SingletonRoom"
+        }
+      end
+      assert_response :service_unavailable
+      assert_includes JSON.parse(@response.body)["error"], "paused"
+      assert_equal "1", @response.headers["Retry-After"]
     end
   end
 
@@ -102,7 +159,7 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
       get api_v1_pricing_url, params: {
         period: "Summer", hotel: "FloatingPointResort", room: "SingletonRoom"
       }
-      assert_response :bad_request
+      assert_response :service_unavailable
       assert_includes JSON.parse(@response.body)["error"], "No fresh rate"
     end
   end

@@ -11,6 +11,10 @@ module Api::V1
     # themselves (decided in plan review round 2 — no freshness buffer).
     attr_reader :fetched_at
 
+    # The error that stopped us serving a fresh rate, if any — the controller
+    # turns its class into the HTTP status (502/503/504).
+    attr_reader :refresh_error
+
     def initialize(period:, hotel:, room:)
       @period = period
       @hotel = hotel
@@ -26,12 +30,13 @@ module Api::V1
 
       begin
         RateRefreshService.refresh_shared!
-      rescue StandardError
+      rescue StandardError => e
         # The refresh failed (or is on hold after a recent failure). Per the
-        # design: never serve a rate older than 5 minutes — a clear error
-        # instead. Specific per-error messages and statuses come from the
-        # error mapping; this is the safety net that guarantees no crash.
-        errors << "The pricing service is temporarily unavailable. Please try again shortly."
+        # design: never serve a rate older than 5 minutes — a clear,
+        # per-error message instead, with the error kept for the controller
+        # to pick the right HTTP status.
+        @refresh_error = e
+        errors << message_for(e)
         return
       end
 
@@ -46,6 +51,25 @@ module Api::V1
     end
 
     private
+
+    # One user-facing sentence per way the refresh can fail. No internals
+    # leaked; each says what happened and what the user can do.
+    def message_for(error)
+      case error
+      when RateApiClient::TimeoutError
+        "The pricing service took too long to answer. Please try again shortly."
+      when RateApiClient::ConnectionFailedError
+        "The pricing service could not be reached. Please try again shortly."
+      when RateApiClient::QuotaExhaustedError
+        "The daily allowance of pricing lookups is used up. Fresh rates resume when it resets — please try again later."
+      when RateRefreshService::OnHoldError
+        "Rate lookups are paused for a moment after repeated pricing-service failures. Please try again shortly."
+      when RateApiClient::AuthError, RateApiClient::InvalidRequestError
+        "The pricing service rejected our request — a configuration problem on our side, not yours. Please try again later."
+      else
+        "The pricing service failed while calculating rates. Please try again shortly."
+      end
+    end
 
     def serve(stored)
       @result = stored.rate
