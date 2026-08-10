@@ -94,14 +94,16 @@ code never falls back to a stale one, and there's a test proving that too.
 
 **10. "What are the weaknesses? What would you fix first?"**
 
-They're listed in the README, deliberately — and the two sharpest ones found
-in review got fixed rather than just documented: a rare bookkeeping-ordering
-issue that could hand waiting requests the wrong error, and connections dying
-mid-exchange skipping the retry path. What remains: the design assumes one app
-process — the lock is in memory — which is fine for the provided setup but is
-the boundary where Redis comes in; and the test suite fakes the HTTP client,
-so the exact wire format is verified by hand rather than by a test — a small
-local-server test would close that, and it's first on the list.
+First, I'd make it safe for multiple processes. The design assumes one app
+process: the refresh lock lives in that process's memory, so running several
+copies would quietly break the one-refresh-at-a-time guarantee — each copy
+would refresh on its own. (The stored rates themselves are fine across
+processes; they're in the database. It's only the coordination that isn't.)
+That's fine for the provided setup, which runs one process, but it's the first
+thing I'd change for a real deployment: move the lock and the rates to Redis.
+Second: the test suite fakes the HTTP client, so the exact wire format — the
+request body, the token header — is verified by hand rather than by a test; a
+small local-server test would close that.
 
 **11. "How does this scale?"**
 
