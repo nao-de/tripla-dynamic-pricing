@@ -121,8 +121,8 @@ class RateApiClientTest < ActiveSupport::TestCase
     RateApiClient.base_uri "http://127.0.0.1:#{port}"
 
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    assert_raises(Net::ReadTimeout) do
-      RateApiClient.get_rate(period: "Summer", hotel: "GitawayHotel", room: "BooleanTwin")
+    assert_raises(RateApiClient::TimeoutError) do
+      RateApiClient.fetch_rates([{ period: "Summer", hotel: "GitawayHotel", room: "BooleanTwin" }])
     end
     elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
 

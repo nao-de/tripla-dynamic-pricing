@@ -1,7 +1,10 @@
 class Api::V1::PricingController < ApplicationController
-  VALID_PERIODS = %w[Summer Autumn Winter Spring].freeze
-  VALID_HOTELS = %w[FloatingPointResort GitawayHotel RecursionRetreat].freeze
-  VALID_ROOMS = %w[SingletonRoom BooleanTwin RestfulKing].freeze
+  # One source of truth for the valid catalog: the same lists that drive
+  # what RateRefreshService fetches. Extending the catalog (say, a fourth
+  # hotel) is one edit there, and validation here follows automatically.
+  VALID_PERIODS = RateRefreshService::PERIODS
+  VALID_HOTELS = RateRefreshService::HOTELS
+  VALID_ROOMS = RateRefreshService::ROOMS
 
   before_action :validate_params
 

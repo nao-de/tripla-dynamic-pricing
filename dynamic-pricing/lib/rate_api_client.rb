@@ -55,21 +55,6 @@ class RateApiClient
     raise ConnectionFailedError, "could not connect to the rate API: #{e.message}"
   end
 
-  # Deprecated original entry point; still used by PricingService until the
-  # cache-backed flow replaces it. Returns the raw HTTP response unchecked.
-  def self.get_rate(period:, hotel:, room:)
-    params = {
-      attributes: [
-        {
-          period: period,
-          hotel: hotel,
-          room: room
-        }
-      ]
-    }.to_json
-    self.post("/pricing", body: params)
-  end
-
   class << self
     private
 
