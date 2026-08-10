@@ -106,6 +106,14 @@ same single unit of allowance and means at most one refresh per stretch: 288 a
 day before retries. This is the decision everything else stands on.
 **Cost:** each refresh does work for combinations nobody may ask about (36 rows —
 negligible).
+**Known limit:** fetch-everything only makes sense while the whole catalog fits
+in one call. If combinations grew into the thousands, refreshing all of them for
+one stale row would become wasteful or impossible. The natural next step is to
+split the catalog into groups (say, by hotel) and refresh only the group
+containing the stale rate — still one batched call per group. The daily
+arithmetic then caps how many groups can refresh per 5-minute window, so beyond
+a few groups the constraint itself has to change: a larger allowance, or the
+pricing model pushing rate changes to us instead of us polling it.
 
 ### 2. Refresh happens on demand, not on a schedule
 
