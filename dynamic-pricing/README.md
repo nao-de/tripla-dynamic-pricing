@@ -105,6 +105,25 @@ All verified against the live container, not just read from its documentation:
     sometimes the text `"55600"`.
   - Healthy calls answer in under 30 milliseconds.
 
+## How it works
+
+```mermaid
+flowchart LR
+    U["User request"] -->|"period, hotel, room"| C["Controller: validate params"]
+    C --> S["PricingService"]
+    S -->|"read"| DB[("stored_rates: 36 rows with fetched_at")]
+    DB -->|"fresh, under 5 min"| OK["200: rate + fetched_at"]
+    S -->|"stale or missing"| R["RateRefreshService: one shared refresh"]
+    R -->|"one batched call, all 36"| API["rate-api: 1,000 calls/day"]
+    R -->|"save all 36"| DB
+    R -->|"failure"| E["clear error: 504 / 503 / 502"]
+```
+
+Almost every request takes the top path — one database read, no network. Only
+the first request to find the stored rates stale (at most 288 a day) takes the
+bottom path, and simultaneous requests share that one refresh. The full
+file-by-file tour lives in [CODEBASE_GUIDE.md](CODEBASE_GUIDE.md).
+
 ## The design
 
 Seven decisions shape this service. Each lists the real alternative considered
@@ -288,6 +307,64 @@ Not automated, on purpose: the real model's random failures (verified by hand
 against the live container before submission) and the real 1,000-call daily limit
 (verified once during planning — spending 1,000 calls per test run would be
 absurd).
+
+## Observability
+
+Every meaningful event is one parseable log line of `key=value` pairs
+(`lib/event_log.rb` — no logging gem, 27 lines):
+
+```
+event=rate_lookup period=Summer hotel=GitawayHotel room=BooleanTwin outcome=served_fresh
+event=rate_api_call try=2 duration_ms=1980 outcome=RateApiClient::TimeoutError
+event=refresh_hold_started wait_seconds=2 consecutive_failures=2 error=RateApiClient::ServerError
+```
+
+So from logs alone you can count the day's upstream calls (`rate_api_call`
+lines — the live view of the 1,000-call allowance), the error rate
+(`outcome=ok` vs the rest), call latency (`duration_ms` — the data that would
+revise the 2-second limit), and each user request's outcome. A failing stretch
+reads as: `rate_api_call` lines with error outcomes → `refresh_failed` →
+`refresh_hold_started` → `refresh_refused_on_hold` lines (zero upstream cost)
+until a success resets the hold. No secrets are ever logged.
+
+## Not implemented, and why
+
+Considered and deliberately rejected — the priority was a simple, robust,
+well-tested solution to the core problem:
+
+- **Redis or memcached** — a whole new service to hold 36 rows the existing
+  SQLite database handles; it becomes right at multi-process scale (decision 3).
+- **A background refresh job** (cron/ActiveJob) — meets no requirement the
+  on-demand refresh doesn't, and adds job infrastructure the scaffold lacks.
+- **A circuit-breaker library** — the two-tier retry design IS a small circuit
+  breaker, written and tested here in a few dozen lines; the dependency was
+  rejected, not the idea.
+- **A self-imposed daily call counter** — challenged in review and dropped: the
+  rate API already rejects call 1,001 itself, so a counter just moves the same
+  cliff earlier while preventing nothing.
+- **A metrics endpoint** (Prometheus etc.) — the structured logs carry the same
+  numbers; a metrics stack has no consumer in this exercise.
+- **Rate limiting or authentication on our own endpoint** — not asked for; the
+  scarce resource is the upstream token, which the design already protects.
+- **Multi-token workarounds** — the single-token limit is the exercise, not an
+  obstacle to route around.
+
+## What I'd do next
+
+1. **Fix the outcome-publication ordering** in `RateRefreshService`'s leader
+   path: if the small bookkeeping write fails mid-refresh, waiting requests can
+   receive the wrong round's outcome. The never-serve-stale rule holds
+   regardless (found by review, low risk) — but it's the weakest seam in the
+   code and I'd close it first.
+2. **Rescue mid-connection drops** (`ECONNRESET`, `EPIPE`, `EOFError`) in the
+   client so they count as retryable connection failures instead of skipping
+   the retry tier (they currently still end as a clean 502).
+3. **A scheduled refresh** if a latency guarantee ever appears — it removes the
+   one-user wait per window at the cost of job infrastructure.
+4. **Redis for the rates and the lock** when the app runs as more than one
+   process — the documented boundary of the current design.
+5. **Group-based fetching** if the catalog outgrows one batched call
+   (the "Known limit" under decision 1).
 
 ## How this design was reviewed
 
