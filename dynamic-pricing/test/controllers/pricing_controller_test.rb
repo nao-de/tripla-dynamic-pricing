@@ -147,6 +147,52 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "a stale rate is withheld when the refresh fails — an error, never the stale value" do
+    stale = store_fresh_rate(rate: "11111")
+    stale.update!(fetched_at: 6.minutes.ago)
+
+    api_down = proc { raise RateApiClient::ServerError, "HTTP 500" }
+    RateRefreshService.stub(:pause, nil) do
+      RateApiClient.stub(:fetch_rates, api_down) do
+        get api_v1_pricing_url, params: {
+          period: "Summer", hotel: "FloatingPointResort", room: "SingletonRoom"
+        }
+      end
+    end
+
+    assert_response :bad_gateway
+    body = JSON.parse(@response.body)
+    assert_nil body["rate"], "a stale rate must never leak out through the failure path"
+    refute_includes @response.body, "11111"
+  end
+
+  test "a stale rate is withheld while refreshes are on hold" do
+    freeze_time do
+      stale = store_fresh_rate(rate: "11111")
+      stale.update!(fetched_at: 6.minutes.ago)
+
+      # First request fails the refresh and starts the hold...
+      api_down = proc { raise RateApiClient::ServerError, "HTTP 500" }
+      RateRefreshService.stub(:pause, nil) do
+        RateApiClient.stub(:fetch_rates, api_down) do
+          get api_v1_pricing_url, params: {
+            period: "Summer", hotel: "FloatingPointResort", room: "SingletonRoom"
+          }
+        end
+      end
+
+      # ...second request during the hold: still no stale rate, still an error.
+      never_called = proc { flunk "no rate API call may happen during the hold" }
+      RateApiClient.stub(:fetch_rates, never_called) do
+        get api_v1_pricing_url, params: {
+          period: "Summer", hotel: "FloatingPointResort", room: "SingletonRoom"
+        }
+      end
+      assert_response :service_unavailable
+      refute_includes @response.body, "11111"
+    end
+  end
+
   test "a refresh that omits the requested combination yields a clear error, not a stale rate" do
     stale = store_fresh_rate(rate: "11111")
     stale.update!(fetched_at: 6.minutes.ago)

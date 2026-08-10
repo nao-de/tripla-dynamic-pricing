@@ -128,6 +128,41 @@ class RateRefreshServiceTest < ActiveSupport::TestCase
     assert_equal 1, calls, "a spent daily allowance must not be retried"
   end
 
+  # -- The structured log events operators depend on --
+
+  def capturing_logs
+    captured = StringIO.new
+    original_logger = Rails.logger
+    Rails.logger = Logger.new(captured)
+    yield
+    captured.string
+  ensure
+    Rails.logger = original_logger
+  end
+
+  test "a successful refresh logs the API call and the outcome" do
+    logs = capturing_logs do
+      RateApiClient.stub(:fetch_rates, api_response_for(RateRefreshService::ALL_COMBINATIONS)) do
+        RateRefreshService.refresh!
+      end
+    end
+    assert_match(/event=rate_api_call try=1 duration_ms=\d+ outcome=ok/, logs)
+    assert_includes logs, "event=refresh_succeeded stored=36 tries=1"
+  end
+
+  test "a failed refresh logs each try and the final failure" do
+    always_failing = proc { raise RateApiClient::ServerError, "HTTP 500" }
+    logs = capturing_logs do
+      RateRefreshService.stub(:pause, nil) do
+        RateApiClient.stub(:fetch_rates, always_failing) do
+          assert_raises(RateApiClient::ServerError) { RateRefreshService.refresh! }
+        end
+      end
+    end
+    assert_includes logs, "outcome=RateApiClient::ServerError"
+    assert_includes logs, "event=refresh_failed error=RateApiClient::ServerError tries=3"
+  end
+
   test "the stored fetch time belongs to the try that succeeded, not the first try" do
     freeze_time do
       calls = 0

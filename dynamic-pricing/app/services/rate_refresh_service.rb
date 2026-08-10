@@ -12,6 +12,12 @@
 # combinations it omitted simply stay stale (and will trigger another refresh);
 # entries for combinations we never asked about are ignored, so the table can
 # only ever hold the 36 real combinations.
+#
+# Deliberately NOT a BaseService (run/valid?/errors) service like the others:
+# failure here is communicated by raising, because the coalescing entry point
+# below must hand the leader's exact exception to every waiting request —
+# something an errors-array contract cannot express. The BaseService-style
+# PricingService is the boundary that converts these exceptions into messages.
 class RateRefreshService
   PERIODS = %w[Summer Autumn Winter Spring].freeze
   HOTELS  = %w[FloatingPointResort GitawayHotel RecursionRetreat].freeze
