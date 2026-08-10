@@ -25,6 +25,7 @@ module Api::V1
       stored = find_stored_rate
       if stored&.fresh?
         serve(stored)
+        log_lookup(:served_fresh)
         return
       end
 
@@ -37,16 +38,19 @@ module Api::V1
         # to pick the right HTTP status.
         @refresh_error = e
         errors << message_for(e)
+        log_lookup(:refresh_failed, error: e.class.name)
         return
       end
 
       stored = find_stored_rate
       if stored&.fresh?
         serve(stored)
+        log_lookup(:served_after_refresh)
       else
         # The refresh succeeded but this combination wasn't in the response
         # (the API may answer partially). Its stored rate is still stale.
         errors << "No fresh rate is available for this room right now. Please try again shortly."
+        log_lookup(:no_fresh_rate)
       end
     end
 
@@ -78,6 +82,11 @@ module Api::V1
 
     def find_stored_rate
       StoredRate.find_rate(period: @period, hotel: @hotel, room: @room)
+    end
+
+    def log_lookup(outcome, **extra)
+      EventLog.info(:rate_lookup, period: @period, hotel: @hotel, room: @room,
+                                  outcome: outcome, **extra)
     end
   end
 end

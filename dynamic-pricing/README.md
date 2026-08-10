@@ -203,8 +203,10 @@ graceful and honest.
 
 ### 7. While a refresh is running, everyone waits for it and shares its result — including failure
 
-If 100 requests arrive at the same moment on stale prices, exactly **one**
-upstream call goes out; the other 99 wait and react to its outcome. When it
+This pattern has a name: **request coalescing** (also called single-flight) —
+many identical requests collapse into one upstream call whose result everyone
+shares. If 100 requests arrive at the same moment on stale prices, exactly
+**one** upstream call goes out; the other 99 wait and react to its outcome. When it
 fails, they all get that failure — they do not take turns retrying. Why:
 
 1. The leader's answer is the freshest possible answer to the exact question

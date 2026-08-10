@@ -63,13 +63,21 @@ class RateRefreshService
       if coordination[:completed_rounds] == rounds_before_waiting
         # No round finished while we waited for the lock: we are the leader.
         state = RefreshState.current
-        raise OnHoldError.new(state) if state.on_hold?
+        if state.on_hold?
+          EventLog.info(:refresh_refused_on_hold,
+                        seconds_left: (state.next_attempt_allowed_at - Time.current).ceil)
+          raise OnHoldError.new(state)
+        end
 
         begin
           coordination[:outcome] = { value: refresh! }
           state.record_success!
         rescue StandardError => e
           state.record_failure!(e)
+          EventLog.warn(:refresh_hold_started,
+                        wait_seconds: RefreshState.wait_seconds_after(state.consecutive_failures),
+                        consecutive_failures: state.consecutive_failures,
+                        error: e.class.name)
           coordination[:outcome] = { error: e }
           raise
         ensure
@@ -95,19 +103,21 @@ class RateRefreshService
       # ever overestimate its real age — the safe side of the 5-minute rule.
       # A retry re-stamps, so the stamp always belongs to the try that succeeded.
       fetched_at = Time.current
-      rates = RateApiClient.fetch_rates(ALL_COMBINATIONS)
+      rates = timed_fetch(tries)
       rows = storable_rows(rates, fetched_at)
       if rows.empty?
         raise RateApiClient::MalformedResponseError,
               "rate API response contained none of the requested combinations"
       end
       StoredRate.upsert_all(rows, unique_by: %i[period hotel room], record_timestamps: true)
+      EventLog.info(:refresh_succeeded, stored: rows.length, tries: tries)
       fetched_at
     rescue RateApiClient::Error => e
       if e.retryable? && tries < MAX_TRIES
         pause(PAUSE_SECONDS)
         retry
       end
+      EventLog.warn(:refresh_failed, error: e.class.name, tries: tries)
       raise
     end
   end
@@ -118,6 +128,23 @@ class RateRefreshService
     # Separate method so tests can observe pauses without really sleeping.
     def pause(seconds)
       sleep(seconds)
+    end
+
+    # One rate API call, with its duration and outcome logged whether it
+    # answered or failed — the raw material for watching allowance usage
+    # and error rates in production.
+    def timed_fetch(try_number)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      rates = RateApiClient.fetch_rates(ALL_COMBINATIONS)
+      EventLog.info(:rate_api_call, try: try_number, duration_ms: elapsed_ms(started), outcome: :ok)
+      rates
+    rescue RateApiClient::Error => e
+      EventLog.warn(:rate_api_call, try: try_number, duration_ms: elapsed_ms(started), outcome: e.class.name)
+      raise
+    end
+
+    def elapsed_ms(started)
+      ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - started) * 1000).round
     end
 
     def storable_rows(rates, fetched_at)
