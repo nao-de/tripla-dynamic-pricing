@@ -108,6 +108,18 @@ class RateApiClientTest < ActiveSupport::TestCase
     end
   end
 
+  test "a connection that dies mid-exchange raises ConnectionFailedError (retryable)" do
+    [Errno::ECONNRESET, Errno::EPIPE, EOFError].each do |exception_class|
+      raise_it = proc { raise exception_class }
+      RateApiClient.stub(:post, raise_it) do
+        error = assert_raises(RateApiClient::ConnectionFailedError, exception_class.name) do
+          RateApiClient.fetch_rates(ATTRIBUTES)
+        end
+        assert error.retryable?, "#{exception_class} must be retryable"
+      end
+    end
+  end
+
   test "limits each call to 2 seconds by default" do
     assert_equal 2.0, RateApiClient.default_options[:timeout]
   end

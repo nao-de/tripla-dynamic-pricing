@@ -49,10 +49,14 @@ class RateApiClient
     response = post("/pricing", body: { attributes: attributes }.to_json)
     ensure_accepted!(response)
     parse_rates!(response.body)
-  rescue Net::OpenTimeout, Net::ReadTimeout
+  rescue Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout
     raise TimeoutError, "rate API gave no answer within #{default_options[:timeout]}s"
-  rescue Errno::ECONNREFUSED, Errno::EHOSTUNREACH, SocketError => e
-    raise ConnectionFailedError, "could not connect to the rate API: #{e.message}"
+  rescue Errno::ECONNREFUSED, Errno::EHOSTUNREACH, Errno::ECONNRESET, Errno::EPIPE,
+         EOFError, SocketError => e
+    # Covers both "never reached it" (refused, unreachable) and "reached it
+    # but the connection died mid-exchange" (reset, broken pipe, truncated
+    # body) — all transient, all worth a retry.
+    raise ConnectionFailedError, "could not complete the rate API call: #{e.class}: #{e.message}"
   end
 
   class << self
