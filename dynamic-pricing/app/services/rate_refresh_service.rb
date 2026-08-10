@@ -21,22 +21,48 @@ class RateRefreshService
     { period: period, hotel: hotel, room: room }
   end.freeze
 
+  # Retry tier 1: one refresh makes up to 3 tries with a fixed 200ms pause
+  # between them. Short, because a user request is synchronously waiting, and
+  # the API's transient failures fail in milliseconds. (A doubling pause was
+  # considered and dropped: with only two pauses it buys ~100ms in a corner
+  # case — not worth the extra concept.) Errors whose retryable? is false
+  # (bad token, invalid request, spent allowance) raise immediately — an
+  # identical retry cannot help.
+  MAX_TRIES = 3
+  PAUSE_SECONDS = 0.2
+
   def self.refresh!
-    # Stamped BEFORE the request is sent: a rate's recorded age can then only
-    # ever overestimate its real age — the safe side of the 5-minute rule.
-    fetched_at = Time.current
-    rates = RateApiClient.fetch_rates(ALL_COMBINATIONS)
-    rows = storable_rows(rates, fetched_at)
-    if rows.empty?
-      raise RateApiClient::MalformedResponseError,
-            "rate API response contained none of the requested combinations"
+    tries = 0
+    begin
+      tries += 1
+      # Stamped BEFORE this try is sent: a rate's recorded age can then only
+      # ever overestimate its real age — the safe side of the 5-minute rule.
+      # A retry re-stamps, so the stamp always belongs to the try that succeeded.
+      fetched_at = Time.current
+      rates = RateApiClient.fetch_rates(ALL_COMBINATIONS)
+      rows = storable_rows(rates, fetched_at)
+      if rows.empty?
+        raise RateApiClient::MalformedResponseError,
+              "rate API response contained none of the requested combinations"
+      end
+      StoredRate.upsert_all(rows, unique_by: %i[period hotel room], record_timestamps: true)
+      fetched_at
+    rescue RateApiClient::Error => e
+      if e.retryable? && tries < MAX_TRIES
+        pause(PAUSE_SECONDS)
+        retry
+      end
+      raise
     end
-    StoredRate.upsert_all(rows, unique_by: %i[period hotel room], record_timestamps: true)
-    fetched_at
   end
 
   class << self
     private
+
+    # Separate method so tests can observe pauses without really sleeping.
+    def pause(seconds)
+      sleep(seconds)
+    end
 
     def storable_rows(rates, fetched_at)
       known = ALL_COMBINATIONS.to_set { |c| [c[:period], c[:hotel], c[:room]] }

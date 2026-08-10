@@ -125,7 +125,7 @@ have, and calls upstream even with zero traffic. A third option — refreshing
 1,080 exceeds the 1,000-call allowance. Genuinely a close call; the scheduled
 variant is the natural next step at scale.
 **Cost:** requests arriving during a refresh wait for it — milliseconds normally,
-up to ~6.6 seconds while a refresh is failing at its worst (the arithmetic is in
+up to ~6.4 seconds while a refresh is failing at its worst (the arithmetic is in
 decision 6).
 
 ### 3. Saved prices live in the existing SQLite database, not memory or Redis
@@ -159,10 +159,21 @@ request, spent allowance), which are not retried.
 
 ### 6. Retries are two-tiered — three quick tries inside a refresh, a doubling wait between failed refreshes
 
-- **Tier 1, inside one refresh:** up to 3 tries, 200ms then 400ms apart, each
-  with a **2-second limit** (healthy calls answer in under 30ms — a 60× margin;
-  anything slower is one of the 120-second stalls, which no user should wait on).
-  Ceiling per refresh in the observed stall mode: 3 × 2s + 0.6s = **6.6
+- **Tier 1, inside one refresh:** up to 3 tries, a fixed 200ms pause between
+  them (a doubling pause was considered and dropped as over-engineering: with
+  only two pauses it buys ~100ms in a corner case), each
+  with a **2-second limit**. Why 2? Both directions are argued from
+  measurements. Not shorter: healthy calls answered in under 30ms on an idle
+  machine, but under real load everything slows, and a tight limit produces
+  FALSE timeouts on healthy calls — each costing a retry (spent allowance,
+  added wait) for nothing; 2s is a ~60× margin over the slowest healthy call
+  observed. Not longer: each extra second is multiplied by 3 tries into the
+  worst-case freeze window, and there is nothing to wait for past 2s — the
+  observed distribution is bimodal, answers in milliseconds or stalls measured
+  in minutes. The limit is env-tunable (RATE_API_TIMEOUT_SECONDS), and the
+  structured logs record every call's duration, so production data can revise
+  the number.
+  Ceiling per refresh in the observed stall mode: 3 × 2s + 0.4s = **6.4
   seconds**. (Connecting has its own separate 2s limit; a hung *connection*
   could add up to 2s more per try, but these containers talk over one machine's
   local network, where connects are instant — the observed stalls are all

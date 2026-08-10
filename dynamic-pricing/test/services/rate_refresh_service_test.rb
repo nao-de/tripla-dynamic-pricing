@@ -76,9 +76,77 @@ class RateRefreshServiceTest < ActiveSupport::TestCase
 
   test "a rate API failure propagates and stores nothing" do
     raise_error = proc { raise RateApiClient::IntermittentError, "intermittent issue" }
-    RateApiClient.stub(:fetch_rates, raise_error) do
-      assert_raises(RateApiClient::IntermittentError) { RateRefreshService.refresh! }
+    RateRefreshService.stub(:pause, nil) do
+      RateApiClient.stub(:fetch_rates, raise_error) do
+        assert_raises(RateApiClient::IntermittentError) { RateRefreshService.refresh! }
+      end
     end
     assert_equal 0, StoredRate.count
+  end
+
+  # -- Retry tier 1: up to 3 tries with a fixed 200ms pause --
+
+  test "a transient failure is retried and the refresh then succeeds" do
+    calls = 0
+    flaky = lambda do |attributes|
+      calls += 1
+      raise RateApiClient::IntermittentError, "intermittent issue" if calls < 3
+      api_response_for(attributes)
+    end
+    pauses = []
+    record_pause = ->(seconds) { pauses << seconds }
+    RateRefreshService.stub(:pause, record_pause) do
+      RateApiClient.stub(:fetch_rates, flaky) do
+        RateRefreshService.refresh!
+      end
+    end
+    assert_equal 3, calls
+    assert_equal [0.2, 0.2], pauses, "a fixed 200ms pause between tries"
+    assert_equal 36, StoredRate.count
+  end
+
+  test "gives up after 3 tries when every try fails" do
+    calls = 0
+    always_failing = proc { calls += 1; raise RateApiClient::ServerError, "HTTP 500" }
+    RateRefreshService.stub(:pause, nil) do
+      RateApiClient.stub(:fetch_rates, always_failing) do
+        assert_raises(RateApiClient::ServerError) { RateRefreshService.refresh! }
+      end
+    end
+    assert_equal 3, calls
+    assert_equal 0, StoredRate.count
+  end
+
+  test "an error that a retry cannot fix is not retried" do
+    calls = 0
+    quota_spent = proc { calls += 1; raise RateApiClient::QuotaExhaustedError, "HTTP 429" }
+    RateRefreshService.stub(:pause, nil) do
+      RateApiClient.stub(:fetch_rates, quota_spent) do
+        assert_raises(RateApiClient::QuotaExhaustedError) { RateRefreshService.refresh! }
+      end
+    end
+    assert_equal 1, calls, "a spent daily allowance must not be retried"
+  end
+
+  test "the stored fetch time belongs to the try that succeeded, not the first try" do
+    freeze_time do
+      calls = 0
+      flaky = lambda do |attributes|
+        calls += 1
+        if calls == 1
+          travel 2.seconds # time passes during the failed first try
+          raise RateApiClient::TimeoutError, "stalled"
+        end
+        api_response_for(attributes)
+      end
+      RateRefreshService.stub(:pause, nil) do
+        RateApiClient.stub(:fetch_rates, flaky) do
+          RateRefreshService.refresh!
+        end
+      end
+      sample = StoredRate.find_rate(period: "Summer", hotel: "FloatingPointResort", room: "SingletonRoom")
+      assert_equal Time.current, sample.fetched_at,
+                   "fetched_at must be re-stamped for the successful try"
+    end
   end
 end
