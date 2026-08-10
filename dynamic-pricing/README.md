@@ -345,8 +345,10 @@ well-tested solution to the core problem:
 - **A self-imposed daily call counter** — challenged in review and dropped: the
   rate API already rejects call 1,001 itself, so a counter just moves the same
   cliff earlier while preventing nothing.
-- **A metrics endpoint** (Prometheus etc.) — the structured logs carry the same
-  numbers; a metrics stack has no consumer in this exercise.
+- **A metrics endpoint or request tracing** (Prometheus, OpenTelemetry etc.) —
+  the structured logs carry the same numbers a metrics endpoint would, and with
+  one process and one external call per request there are no cross-service
+  hops for a trace to connect; neither has a consumer in this exercise.
 - **Rate limiting or authentication on our own endpoint** — not asked for; the
   scarce resource is the upstream token, which the design already protects.
 - **Multi-token workarounds** — the single-token limit is the exercise, not an
